@@ -1,0 +1,220 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from typing import Any, Dict, List, Optional, Tuple
+
+from django.contrib.auth import authenticate
+from django.contrib.auth.hashers import make_password
+from django.core.management import call_command
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TransactionTestCase
+
+from mailauth.tests.test_namespaces import FastHasherMixin
+
+
+MIGRATE_FROM = [("mailauth", "0030_alter_mnapplication_allowed_origins_and_more")]
+MIGRATE_TO = [("mailauth", "0031_namespaces")]
+
+
+class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
+    def setUp(self) -> None:
+        executor = MigrationExecutor(connection)
+        executor.migrate(MIGRATE_FROM)
+        self.apps = executor.loader.project_state(MIGRATE_FROM).apps
+        self.Domain = self.apps.get_model("mailauth", "Domain")
+        self.EmailAlias = self.apps.get_model("mailauth", "EmailAlias")
+        self.MNUser = self.apps.get_model("mailauth", "MNUser")
+        self.MailingList = self.apps.get_model("mailauth", "MailingList")
+        self.domain = self.Domain.objects.create(name="example.com")
+        self.password = make_password("secret")
+
+    def tearDown(self) -> None:
+        # remove whatever blocked the migration, then bring the schema back to the latest state
+        self.MNUser.objects.update(delivery_mailbox=None)
+        self.EmailAlias.objects.all().delete()
+        self.MNUser.objects.all().delete()
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+    def migrate(self, targets: List[Tuple[str, str]]) -> None:
+        executor = MigrationExecutor(connection)
+        with redirect_stdout(StringIO()):
+            executor.migrate(targets)
+
+    def user(self, identifier: str, *aliases: str, delivery: Optional[str] = None, **kwargs: Any) -> Any:
+        user = self.MNUser.objects.create(identifier=identifier, fullname=identifier, password=self.password,
+                                          **kwargs)
+        created = {}
+        for prefix in aliases:
+            created[prefix] = self.EmailAlias.objects.create(mailprefix=prefix, domain=self.domain, user=user)
+        if delivery is None and aliases:
+            delivery = aliases[0]
+        if delivery is not None:
+            user.delivery_mailbox = created[delivery]
+            user.save()
+        return user
+
+    def schema_has_namespaces(self) -> Tuple[bool, bool]:
+        with connection.cursor() as cursor:
+            columns = [c.name for c in connection.introspection.get_table_description(cursor, "mailauth_mnuser")]
+            constraints = connection.introspection.get_constraints(cursor, "mailauth_emailalias")
+        return "namespace_alias_id" in columns, "emailalias_user_list_or_reserved" in constraints
+
+    def resolve_all(self, addresses: List[str]) -> Dict[str, List[str]]:
+        call_command("spapi", "install")
+        result = {}
+        with connection.cursor() as cursor:
+            for address in addresses:
+                cursor.execute("SELECT * FROM authserver_resolve_alias(%s)", [address])
+                result[address] = sorted(r[0] for r in cursor.fetchall())
+        return result
+
+    def run_pre_upgrade_check(self) -> Tuple[int, str, str]:
+        out, err = StringIO(), StringIO()
+        code = 0
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                call_command("namespaces", "check", "--pre-upgrade", stdout=out, stderr=err)
+            except SystemExit as exc:
+                code = int(exc.code or 0)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_migration_links_subusers_and_creates_reserved_aliases(self) -> None:
+        jonas = self.user("jonas", "jonas", "jonas-shop", "jonas-leaked")
+        self.EmailAlias.objects.filter(mailprefix="jonas-leaked").update(blacklisted=True)
+        self.user("bob", "bob")
+        ci1 = self.user("ci-reg-1", "ci-reg-1")
+        ci2 = self.user("ci-reg-2", "ci-reg-2")
+        nomad = self.user("nomad-deploy", "nomad-deploy")
+        failsafe = self.user("jonas-failsafe", "jonas-failsafe")
+        self.EmailAlias.objects.create(mailprefix="blocked", domain=self.domain, blacklisted=True)
+        perm = self.apps.get_model("mailauth", "MNApplicationPermission").objects.create(
+            name="IMAP", permission_name="mail.imap")
+        failsafe.app_permissions.add(perm)
+        jonas.app_permissions.add(perm)
+
+        addresses = ["jonas@example.com", "jonas-shop@example.com", "jonas-leaked@example.com",
+                     "jonas-failsafe@example.com", "jonas-other@example.com", "bob@example.com",
+                     "ci-reg-1@example.com", "ci-reg-2@example.com", "ci@example.com", "ci-other@example.com",
+                     "nomad-deploy@example.com", "blocked@example.com", "blocked-x@example.com"]
+        routing_before = self.resolve_all(addresses)
+
+        code, out, err = self.run_pre_upgrade_check()
+        self.assertEqual(0, code, err)
+        self.assertIn("Create reserved alias ci@example.com", out)
+        self.assertIn("Link sub-user jonas-failsafe@example.com (user jonas-failsafe, holds app permissions", out)
+
+        migration_out = StringIO()
+        with redirect_stdout(migration_out):
+            MigrationExecutor(connection).migrate(MIGRATE_TO)
+        self.assertIn("Create reserved alias nomad@example.com", migration_out.getvalue())
+
+        from mailauth import models
+        ci = models.EmailAlias.objects.get(mailprefix="ci", domain__name="example.com")
+        self.assertTrue(ci.is_reserved)
+        self.assertTrue(ci.blacklisted)
+        self.assertEqual({ci1.pk, ci2.pk}, set(ci.namespace_members.values_list("pk", flat=True)))
+        nomad_base = models.EmailAlias.objects.get(mailprefix="nomad")
+        self.assertEqual([nomad.pk], list(nomad_base.namespace_members.values_list("pk", flat=True)))
+        self.assertEqual("jonas", models.EmailAlias.objects.get(namespace_members=failsafe.pk).mailprefix)
+        self.assertIsNone(models.MNUser.objects.get(pk=jonas.pk).namespace_alias)
+        self.assertEqual(jonas.pk, models.EmailAlias.objects.get(mailprefix="jonas-shop").user_id)
+        self.assertTrue(models.EmailAlias.objects.get(mailprefix="blocked").is_reserved)
+        self.assertEqual((True, True), self.schema_has_namespaces())
+
+        # mail routing is unchanged
+        self.assertEqual(routing_before, self.resolve_all(addresses))
+
+        # logins
+        for login, user in [("jonas@example.com", jonas), ("ci-reg-1@example.com", ci1),
+                            ("nomad-deploy@example.com", nomad), ("jonas-failsafe@example.com", failsafe)]:
+            self.assertEqual(user.pk, getattr(authenticate(username=login, password="secret"), "pk", None))
+        self.assertIsNone(authenticate(username="jonas-shop@example.com", password="secret"))
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT * FROM authserver_get_credentials(%s)", ["jonas@example.com"])
+            self.assertEqual("jonas@example.com", cursor.fetchone()[2])
+            cursor.execute("SELECT * FROM authserver_get_credentials(%s, %s)", ["jonas@example.com", "mail.imap"])
+            self.assertEqual("jonas@example.com", cursor.fetchone()[2])
+            # linked sub-users only get the owner's mailbox through the permission-checked variant
+            cursor.execute("SELECT * FROM authserver_get_credentials(%s)", ["jonas-failsafe@example.com"])
+            self.assertIsNone(cursor.fetchone())
+            cursor.execute("SELECT * FROM authserver_get_credentials(%s, %s)",
+                           ["jonas-failsafe@example.com", "mail.imap"])
+            self.assertEqual("jonas@example.com", cursor.fetchone()[2])
+            cursor.execute("SELECT * FROM authserver_get_credentials(%s, %s)", ["ci-reg-1@example.com", "mail.imap"])
+            self.assertIsNone(cursor.fetchone())
+
+        check_err = StringIO()
+        with redirect_stderr(check_err):
+            call_command("namespaces", "check", stderr=check_err)
+        self.assertIn("follow the namespace rules", check_err.getvalue())
+
+        # reverse
+        self.migrate(MIGRATE_FROM)
+        self.assertEqual((False, False), self.schema_has_namespaces())
+        self.assertFalse(self.EmailAlias.objects.filter(mailprefix__in=["ci", "nomad"]).exists())
+        self.assertTrue(self.EmailAlias.objects.filter(mailprefix="blocked").exists())
+        self.assertEqual(
+            {"ci-reg-1", "ci-reg-2", "nomad-deploy", "jonas-failsafe", "jonas", "bob"},
+            set(self.MNUser.objects.values_list("identifier", flat=True)),
+        )
+        self.assertEqual(routing_before, self.resolve_all(addresses))
+
+    def test_blocking_rows_make_the_migration_fail_without_changes(self) -> None:
+        mlist = self.MailingList.objects.create(name="list", addresses=["a@example.org"])
+
+        def staff_in_reserved_group() -> None:
+            self.user("ci-reg-1", "ci-reg-1")
+            self.user("ci-reg-2", "ci-reg-2", is_staff=True)
+
+        def owner_alias_as_delivery() -> None:
+            self.user("jonas", "jonas", "jonas-main", delivery="jonas-main")
+
+        def dashext_mailing_list() -> None:
+            self.user("jonas", "jonas")
+            self.EmailAlias.objects.create(mailprefix="jonas-list", domain=self.domain, forward_to=mlist)
+
+        def plus_alias() -> None:
+            self.user("jonas", "jonas", "jonas+x")
+
+        def orphan_not_blacklisted() -> None:
+            self.EmailAlias.objects.create(mailprefix="orphan", domain=self.domain)
+
+        def other_users_alias_not_delivery() -> None:
+            self.user("jonas", "jonas")
+            self.user("mallory", "mallory", "jonas-mallory")
+
+        def other_users_alias_with_two_aliases() -> None:
+            self.user("jonas", "jonas")
+            self.user("mallory", "jonas-mallory", "mallory")
+
+        cases = [
+            (staff_in_reserved_group, "ci-reg-2@example.com (case a)", "remove staff/superuser status"),
+            (owner_alias_as_delivery, "jonas-main@example.com (case c)", "set the user's delivery mailbox to "
+                                                                         "jonas@example.com"),
+            (dashext_mailing_list, "jonas-list@example.com (case d)", "delete the alias"),
+            (plus_alias, "jonas+x@example.com (case e)", "rename it without '+'"),
+            (orphan_not_blacklisted, "orphan@example.com (case f)", "set 'Block email'"),
+            (other_users_alias_not_delivery, "jonas-mallory@example.com (case b)", "give the alias to jonas"),
+            (other_users_alias_with_two_aliases, "jonas-mallory@example.com (case b)",
+             "move mallory's other aliases"),
+        ]
+        for make_fixture, row, fix in cases:
+            with self.subTest(case=make_fixture.__name__):
+                make_fixture()
+                code, _, err = self.run_pre_upgrade_check()
+                self.assertEqual(1, code)
+                self.assertIn(row, err)
+
+                with self.assertRaises(RuntimeError) as cm:
+                    self.migrate(MIGRATE_TO)
+                self.assertIn(row, str(cm.exception))
+                self.assertIn(fix, str(cm.exception))
+                self.assertEqual((False, False), self.schema_has_namespaces())
+                self.assertFalse(self.EmailAlias.objects.filter(mailprefix="ci").exists())
+
+                self.MNUser.objects.update(delivery_mailbox=None)
+                self.EmailAlias.objects.all().delete()
+                self.MNUser.objects.all().delete()

@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.http import HttpRequest
 from django.utils.translation import gettext_lazy as _
 
+from mailauth import namespaces
 from mailauth.models import Domain, EmailAlias, MNUser, MNServiceUser
 # noinspection PyUnresolvedReferences
 from passlib.hash import sha256_crypt
@@ -123,13 +124,17 @@ class MNUserAuthenticationBackend(object):
         # the argument names must be 'username' and 'password' because the authenticator interface is tightly coupled
         # to the parameter names between login forms and authenticators
 
-        if username is None:
+        if username is None or password is None:
             return None
 
+        user = None  # type: Optional[MNUser]
         tocheck_password = None  # type: Optional[str]
+        # Rule 9 of the namespaces model: dashext addresses are only login names of sub-users. A login that
+        # breaks it fails exactly like a wrong password (we still run the password hasher).
+        valid_login_name = True
         if "@" not in username or username.count("@") > 1:
             try:
-                service_user = MNServiceUser.objects.get(username=username)
+                service_user = MNServiceUser.objects.select_related("user").get(username=username)
             except (MNServiceUser.DoesNotExist, ValidationError):
                 try:
                     user = MNUser.objects.get(identifier=username)
@@ -138,28 +143,17 @@ class MNUserAuthenticationBackend(object):
                     return None
 
                 # if the user is a staff user, they may also log in using their identifier
-                if user.is_staff:
-                    _log.debug("User %s is staff, allowing identifier login", username)
-                    if hashers.check_password(password, user.password):
-                        _log.debug("User %s logged in with correct password", username)
-                        return user
-                    else:
-                        _log.debug("Incorrect password for user %s", username)
-                else:
+                if not user.is_staff:
                     _log.debug("Must provide an email address. %s is not an email address", username)
                     return None
 
-                if not user.is_active:
-                    _log.debug("User %s is deactivated", username)
-                    return None
+                _log.debug("User %s is staff, allowing identifier login", username)
+                tocheck_password = user.password
             else:
                 # It's a valid MNServiceUser
                 _log.debug("Logging in service user %s as %s", service_user.username, service_user.user.identifier)
                 tocheck_password = service_user.password
                 user = service_user.user
-
-                if not user.is_active:
-                    _log.debug("User %s for service user %s is deactivated", username, service_user.username)
         else:
             _log.debug("logging in email alias %s", username)
             mailprefix, domain = username.split("@")
@@ -169,19 +163,37 @@ class MNUserAuthenticationBackend(object):
                 return None
 
             try:
-                user = EmailAlias.objects.get(mailprefix__iexact=mailprefix, domain__name=domain).user
+                alias = EmailAlias.objects.select_related("user").get(mailprefix__iexact=mailprefix,
+                                                                      domain__name=domain)
             except EmailAlias.DoesNotExist:
                 return None
-            else:
-                tocheck_password = user.password
 
-        if tocheck_password is not None and hashers.check_password(password, tocheck_password):
-            return user
-        else:
+            if alias.user is None:
+                _log.debug("Alias %s does not belong to a user", username)
+                return None
+
+            user = alias.user
+            tocheck_password = user.password
+            valid_login_name = namespaces.is_valid_login_alias(alias)
+
+        if user is None or tocheck_password is None or not hashers.check_password(password, tocheck_password):
+            _log.debug("Incorrect password for %s", username)
             return None
+
+        if not valid_login_name:
+            _log.debug("%s is not a valid login name (dashext address that is not a sub-user's address)", username)
+            return None
+
+        if not user.is_login_allowed:
+            _log.debug("User %s (or its namespace owner) is deactivated", user.identifier)
+            return None
+
+        return user
 
     def get_user(self, user_id: str) -> Optional[MNUser]:
         try:
-            return MNUser.objects.get(uuid=user_id)
+            user = MNUser.objects.select_related("namespace_alias__user").get(uuid=user_id)
         except MNUser.DoesNotExist:
             return None
+        # end existing sessions of deactivated users and of sub-users of deactivated owners
+        return user if user.is_login_allowed else None

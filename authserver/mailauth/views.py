@@ -181,7 +181,7 @@ class FakeUserInfoView(ProtectedResourceView):
                 "sub": str(user.uuid),
                 "email": "%s@%s" % (user.delivery_mailbox.mailprefix, user.delivery_mailbox.domain.name),
                 "user_id": "%s@%s" % (user.delivery_mailbox.mailprefix, user.delivery_mailbox.domain.name),
-                "groups": [str(g.name) for g in user.app_groups.all()],
+                "groups": [str(g.name) for g in user.get_effective_app_groups()],
                 "email_verified": True,
                 "scopes": list(user.get_all_app_permission_strings()),
                 "nbf": int(datetime.timestamp(datetime.now(tz=ZoneInfo("UTC")))) - 5,

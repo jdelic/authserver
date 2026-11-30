@@ -43,6 +43,12 @@ class ClientPermissionValidator(OAuth2Validator):
     def validate_refresh_token(self, refresh_token: str, client: MNApplication,
                                request: AuthenticatedHttpRequest, *args: Any, **kwargs: Any) -> bool:
         res = super().validate_refresh_token(refresh_token, client, request, *args, **kwargs)
+        if res and not request.user.is_login_allowed:
+            _log.warning(
+                "Rejecting refresh token for client %s (%s): user %s (or its namespace owner) is deactivated",
+                client.name, client.client_id, request.user.identifier,
+            )
+            return False
         if res:
             # our base validated the refresh token, let's check if the client or user permissions
             # changed
@@ -91,12 +97,13 @@ class ClientPermissionValidator(OAuth2Validator):
 
     def get_additional_claims(self, request) -> Dict[str, Union[str, List]]:
         user = request.user
-        _log.debug("Adding id_token claims (%s groups)", user.app_groups.count())
+        groups = user.get_effective_app_groups()
+        _log.debug("Adding id_token claims (%s groups)", len(groups))
         return {
             "sub": str(user.uuid),
             "email": "%s@%s" % (user.delivery_mailbox.mailprefix, user.delivery_mailbox.domain.name),
             "username": "%s@%s" % (user.delivery_mailbox.mailprefix, user.delivery_mailbox.domain.name),
-            "groups": [str(g.name) for g in user.app_groups.all()],
+            "groups": [str(g.name) for g in groups],
             "email_verified": True,
             "scopes": list(user.get_all_app_permission_strings()),
             "nbf": int(datetime.timestamp(datetime.now(tz=ZoneInfo("UTC")))) - 5,

@@ -68,17 +68,17 @@ jobs:
                   envdir .envdir django-admin mailinglist create smokelist first@example.com
                   envdir .envdir django-admin mailinglist add-address -m smokelist second@example.com
                   envdir .envdir django-admin user create smoke-user "Smoke User" --password smoke123
-                  envdir .envdir django-admin emailalias create smoke-user@smoke.example.com -u smoke-user
-                  envdir .envdir django-admin emailalias create smoke-user-temp@smoke.example.com -u smoke-user
-                  envdir .envdir django-admin user set-delivery-mailbox smoke-user smoke-user@smoke.example.com
+                  envdir .envdir django-admin emailalias create smokeuser@smoke.example.com -u smoke-user
+                  envdir .envdir django-admin emailalias create smokeuser-temp@smoke.example.com -u smoke-user
+                  envdir .envdir django-admin user set-delivery-mailbox smoke-user smokeuser@smoke.example.com
                   envdir .envdir django-admin serviceuser create -u smoke-user --username smoke-svc --password smoke123
-                  envdir .envdir django-admin emailalias blacklist smoke-user-temp@smoke.example.com
-                  envdir .envdir django-admin emailalias unblacklist smoke-user-temp@smoke.example.com
+                  envdir .envdir django-admin emailalias blacklist smokeuser-temp@smoke.example.com
+                  envdir .envdir django-admin emailalias unblacklist smokeuser-temp@smoke.example.com
                   envdir .envdir django-admin dockerauth registry create --client-id smoke-reg --name smoke-reg --domain smoke.example.com
                   envdir .envdir django-admin dockerauth registry show --name smoke-reg
                   envdir .envdir django-admin dockerauth registry remove --name smoke-reg -y
                   envdir .envdir django-admin serviceuser remove smoke-svc -y
-                  envdir .envdir django-admin emailalias remove smoke-user-temp@smoke.example.com -y
+                  envdir .envdir django-admin emailalias remove smokeuser-temp@smoke.example.com -y
                   envdir .envdir django-admin user deactivate smoke-user -y
                   envdir .envdir django-admin mailinglist remove smokelist -y
                   envdir .envdir django-admin permissions remove smoke.permission

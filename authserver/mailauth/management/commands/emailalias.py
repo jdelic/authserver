@@ -100,6 +100,8 @@ class Command(BaseCommand):
         elif alias.forward_to is not None:
             target_type = "mailing-list"
             target_value = alias.forward_to.name
+        else:
+            target_type = "reserved"
 
         return {
             "id": alias.pk,

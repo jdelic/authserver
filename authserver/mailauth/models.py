@@ -9,9 +9,11 @@ from django.contrib.auth.hashers import make_password
 from django.contrib.postgres.fields.array import ArrayField
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from typing import Any, Optional, Set, Iterable, List, cast, Union
+from typing import Any, Dict, Optional, Set, Iterable, List, cast, Union
 
 from django.db.models import Manager, Q
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from oauth2_provider import models as oauth2_models
 from jwcrypto import jwk
@@ -21,8 +23,10 @@ from jwcrypto import jwk
 #     - the org owns D domains
 #     - a user account has 1:N email aliases
 #     - 1 email alias belongs to 1 domain
-#     - a user will be able to authenticate to the app using any of his aliases and his password
-#     - the user 'identifier' is meaningless for authentication
+#     - a user will be able to authenticate to the app using any of his base aliases and his password
+#     - the user 'identifier' is meaningless for authentication (except for staff)
+#     - the owner of a base alias p@d owns the namespace p-*@d and can create sub-users (separate logins)
+#       in it, see mailauth.namespaces
 #
 
 
@@ -130,6 +134,17 @@ class EmailAlias(models.Model):
     class Meta:
         unique_together = (('mailprefix', 'domain'),)
         verbose_name_plural = "Email aliases"
+        constraints = [
+            # an alias belongs to a user OR is a mailing list OR is a reserved alias (neither, always blocked)
+            models.CheckConstraint(
+                name="emailalias_user_list_or_reserved",
+                condition=(
+                    Q(user__isnull=False, forward_to__isnull=True) |
+                    Q(user__isnull=True, forward_to__isnull=False) |
+                    Q(user__isnull=True, forward_to__isnull=True, blacklisted=True)
+                ),
+            ),
+        ]
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
                                                           related_name="aliases", null=True, blank=True)
@@ -140,16 +155,143 @@ class EmailAlias(models.Model):
     forward_to = models.ForeignKey(MailingList, verbose_name="Forward to list",
                                                                    on_delete=models.CASCADE, null=True, blank=True)
 
+    @property
+    def is_reserved(self) -> bool:
+        """
+        A reserved alias has neither a user nor a mailing list and is always blocked. It claims a
+        namespace without an owner and without a mailbox (e.g. for CI logins).
+        """
+        return self.user_id is None and self.forward_to_id is None
+
+    @property
+    def address(self) -> str:
+        return "%s@%s" % (self.mailprefix, self.domain.name if self.domain_id is not None else "")
+
     def clean(self) -> None:
-        if hasattr(self, 'forward_to') and self.forward_to is not None \
-                and hasattr(self, 'user') and self.user is not None:
+        from mailauth import namespaces
+
+        if self.forward_to_id is not None and self.user_id is not None:
             raise ValidationError({'forward_to': "An email alias can't be associated with a user and be a mailing list "
                                                  "at the same time"})
 
-        if (not hasattr(self, 'forward_to') or self.forward_to is None) and \
-                (not hasattr(self, 'user') or self.user is None):
-            raise ValidationError({'user': "An email alias must either be a mailing list or be associated with an "
-                                           "user."})
+        if self.forward_to_id is None and self.user_id is None:
+            if not self.blacklisted:
+                raise ValidationError({'user': "An email alias must either be a mailing list, be associated with a "
+                                               "user or be a reserved alias (no user, no mailing list and 'Block "
+                                               "email' set)."})
+            if not namespaces.is_base_prefix(self.mailprefix):
+                raise ValidationError({'mailprefix': "Reserved aliases can't contain '-' or '+' in their mail "
+                                                     "prefix."})
+
+        if namespaces.PLUSEXT_SEPARATOR in self.mailprefix:
+            raise ValidationError({'mailprefix': "'+' is not allowed in a mail prefix. Mail routing cuts addresses "
+                                                 "at '+', so this alias could never receive email."})
+
+        self._clean_namespace_membership()
+        self._clean_base_alias_change()
+        self._clean_delivery_mailbox_change()
+
+    def _clean_namespace_membership(self) -> None:
+        """
+        Rule 2: a dashext alias p-x@d needs the base alias p@d (a user or reserved alias) and must belong
+        to a sub-user of that namespace or to the namespace owner. Rule 3: a sub-user owns exactly one alias,
+        a dashext alias in its namespace.
+        """
+        from mailauth import namespaces
+
+        if self.domain_id is None or self.mailprefix == "":
+            # field validation reports these
+            return
+
+        user = self.user if self.user_id is not None else None
+        address = self.address
+
+        if not namespaces.is_dashext_prefix(self.mailprefix):
+            if user is not None and user.namespace_alias_id is not None:
+                raise ValidationError({'user': "%s is a sub-user and can only own its address in the namespace of "
+                                               "%s." % (user.identifier, cast(EmailAlias, user.namespace_alias).address)})
+            return
+
+        base_prefix, _ = namespaces.split_prefix(self.mailprefix)
+        base = namespaces.find_base_alias(self.mailprefix, self.domain_id, exclude_pk=self.pk)
+        base_address = "%s@%s" % (base_prefix, self.domain.name)
+        if base is None:
+            raise ValidationError({'mailprefix': "%s lies in the namespace of %s, which doesn't exist. Create the "
+                                                 "base alias %s first." % (address, base_address, base_address)})
+
+        if base.forward_to_id is not None:
+            raise ValidationError({'mailprefix': "%s lies in the namespace of %s, which is a mailing list. Mailing "
+                                                 "lists have no namespace." % (address, base_address)})
+
+        if self.forward_to_id is not None:
+            raise ValidationError({'forward_to': "Addresses containing '-' can't be mailing lists: mail to %s is "
+                                                 "delivered to the owner of %s." % (address, base_address)})
+
+        if user is None:
+            # reserved dashext aliases are rejected in clean()
+            return
+
+        if user.namespace_alias_id is not None and user.namespace_alias_id == base.pk:
+            if EmailAlias.objects.filter(user_id=user.pk).exclude(pk=self.pk).exists():
+                raise ValidationError({'user': "%s is a sub-user and can only own one alias (its delivery "
+                                               "mailbox)." % user.identifier})
+            return
+
+        if base.user_id is not None and base.user_id == user.pk:
+            # an owner alias: a label / block switch in the user's own namespace, never a login
+            return
+
+        if base.user_id is None:
+            reason = "is a reserved namespace"
+        else:
+            reason = "belongs to another user"
+        raise ValidationError({'user': "%s lies in the namespace of %s, which %s. Only the namespace owner or a "
+                                       "sub-user of that namespace can own it." % (address, base_address, reason)})
+
+    def _clean_base_alias_change(self) -> None:
+        """
+        Rule 5: a base alias can't be moved, renamed, given to another user or turned into a mailing list
+        while its namespace contains sub-users or owner aliases. An admin may give a reserved alias an owner.
+        """
+        from mailauth import namespaces
+
+        if self.pk is None:
+            return
+
+        old = EmailAlias.objects.filter(pk=self.pk).select_related("domain").first()
+        if old is None or not namespaces.is_base_prefix(old.mailprefix):
+            return
+
+        if (old.user_id == self.user_id and old.forward_to_id == self.forward_to_id and
+                old.mailprefix == self.mailprefix and old.domain_id == self.domain_id):
+            return
+
+        if (old.is_reserved and self.user_id is not None and self.forward_to_id is None and
+                old.mailprefix == self.mailprefix and old.domain_id == self.domain_id):
+            # assigning an owner to a reserved alias: its sub-users now belong to that owner
+            return
+
+        members = [str(a.address) for a in namespaces.namespace_aliases(old).select_related("domain")]
+        members += ["%s (sub-user without address)" % u.identifier
+                    for u in MNUser.objects.filter(namespace_alias_id=old.pk, delivery_mailbox__isnull=True)]
+        if members:
+            raise ValidationError(
+                "%s can't be moved, renamed, given to another user or turned into a mailing list while its "
+                "namespace contains addresses or sub-users (%s). Delete them first." %
+                (old.address, ", ".join(sorted(members)))
+            )
+
+    def _clean_delivery_mailbox_change(self) -> None:
+        if self.pk is None:
+            return
+
+        holders = MNUser.objects.filter(delivery_mailbox_id=self.pk)
+        if self.user_id is not None:
+            holders = holders.exclude(pk=self.user_id)
+        holder = holders.first()
+        if holder is not None:
+            raise ValidationError({'user': "%s is the delivery mailbox of %s. Change that user's delivery mailbox "
+                                           "first." % (self.address, holder.identifier)})
 
     def __str__(self) -> str:
         s = "%s@%s" % (self.mailprefix, self.domain,)
@@ -157,6 +299,8 @@ class EmailAlias(models.Model):
             s = "%s (Belongs to: %s)" % (s, self.user.identifier,)
         elif self.forward_to is not None:
             s = "%s (List: %s)" % (s, self.forward_to.name,)
+        else:
+            s = "%s (Reserved)" % s
         return s
 
 
@@ -224,16 +368,21 @@ class MNUserManager(base_user.BaseUserManager):
 
     def resolve_user(self, username: str, require_active: bool = True) -> 'MNUser':
         """
-        :param username: the username to find
+        :param username: the username to find (service user name, identifier or email alias)
+        :param require_active: if True, only return users that may log in right now
+                               (``MNUser.is_login_allowed``) and only accept email aliases that are valid
+                               login names (``namespaces.is_valid_login_alias``)
         :raises UnresolvableUserException: When no user can be found
         :return: The user
         """
+        from mailauth import namespaces
+
         if "@" not in username or username.count("@") > 1:
             query = (Q(user__is_active=True) if require_active else Q()) & Q(username=username)
             try:
                 service_user = MNServiceUser.objects.get(query)
             except (MNServiceUser.DoesNotExist, ValidationError):
-                query = (Q(user__is_active=True) if require_active else Q()) & Q(identifier=username)
+                query = (Q(is_active=True) if require_active else Q()) & Q(identifier=username)
                 try:
                     user = MNUser.objects.get(query)
                 except MNUser.DoesNotExist as e:
@@ -250,9 +399,21 @@ class MNUserManager(base_user.BaseUserManager):
                 raise UnresolvableUserException() from e
 
             try:
-                user = EmailAlias.objects.get(mailprefix__iexact=mailprefix, domain__name=domain).user
+                alias = EmailAlias.objects.select_related("user").get(mailprefix__iexact=mailprefix,
+                                                                      domain__name=domain)
             except EmailAlias.DoesNotExist as e:
                 raise UnresolvableUserException() from e
+
+            if alias.user is None:
+                raise UnresolvableUserException()
+
+            if require_active and not namespaces.is_valid_login_alias(alias):
+                raise UnresolvableUserException()
+
+            user = alias.user
+
+        if require_active and not user.is_login_allowed:
+            raise UnresolvableUserException()
 
         return user
 
@@ -303,7 +464,14 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.Permissi
     identifier = models.CharField("User ID", max_length=255, unique=True, db_index=True)
     password = PretendHasherPasswordField("Password", max_length=128)
     fullname = models.CharField("Full name", max_length=255)
-    delivery_mailbox = models.OneToOneField(EmailAlias, on_delete=models.CASCADE, null=True)
+    delivery_mailbox = models.OneToOneField(EmailAlias, on_delete=models.CASCADE, null=True, blank=True)
+    namespace_alias = models.ForeignKey(
+        EmailAlias, on_delete=models.CASCADE, null=True, blank=True,
+        related_name="namespace_members",
+        verbose_name="Namespace",
+        help_text="If set, this user is a sub-user (separate login) inside the namespace of this base alias. All "
+                  "mail to its address is delivered to the alias's owner, and its mail credentials open the "
+                  "owner's mailbox. Deleting the base alias deletes this user.")
 
     pgp_key_id = models.CharField("PGP Key ID", max_length=64, blank=True, default="")
     yubikey_serial = models.CharField("Yubikey Serial", max_length=64, blank=True, default="")
@@ -350,17 +518,139 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.Permissi
     def get_short_name(self) -> str:
         return self.identifier
 
-    def get_all_app_permissions(self) -> Set[MNApplicationPermission]:
+    @property
+    def is_subuser(self) -> bool:
+        return self.namespace_alias_id is not None
+
+    @property
+    def namespace_owner(self) -> Optional['MNUser']:
+        """
+        The owner of the namespace this sub-user lives in. None for main users and for sub-users of reserved
+        aliases.
+        """
+        if self.namespace_alias_id is None:
+            return None
+        return cast(Optional[MNUser], cast(EmailAlias, self.namespace_alias).user)
+
+    @property
+    def is_login_allowed(self) -> bool:
+        """
+        A user may authenticate if it is active and, for sub-users, if the namespace owner (if any) is active.
+        """
+        if not self.is_active:
+            return False
+        if self.namespace_alias_id is None:
+            return True
+        owner = self.namespace_owner
+        return owner is None or owner.is_active
+
+    def clean(self) -> None:
+        super().clean()
+        from mailauth import namespaces
+
+        errors = {}  # type: Dict[str, List[str]]
+
+        def add_error(field: str, message: str) -> None:
+            errors.setdefault(field, []).append(message)
+
+        adding = self._state.adding
+        if self.namespace_alias_id is not None:
+            ns = cast(EmailAlias, self.namespace_alias)
+            if not namespaces.is_base_prefix(ns.mailprefix):
+                add_error('namespace_alias', "%s is not a base alias (it contains '-' or '+'). Choose the alias "
+                                             "that defines the namespace." % ns.address)
+            elif ns.forward_to_id is not None:
+                add_error('namespace_alias', "%s is a mailing list and has no namespace." % ns.address)
+            elif ns.user_id is not None:
+                if ns.user_id == self.pk:
+                    add_error('namespace_alias', "A user can't be a sub-user in its own namespace.")
+                elif cast(MNUser, ns.user).namespace_alias_id is not None:
+                    add_error('namespace_alias', "%s belongs to a sub-user. Sub-users can't have sub-users." %
+                              ns.address)
+
+            if self.is_staff or self.is_superuser:
+                add_error('is_staff', "Sub-users can't be staff users or superusers.")
+
+            if not adding:
+                own_aliases = list(EmailAlias.objects.filter(user_id=self.pk).select_related("domain"))
+                if len(own_aliases) > 1:
+                    add_error('namespace_alias', "Sub-users can only own one alias (their delivery mailbox). This "
+                                                 "user owns %s." % ", ".join(sorted(a.address for a in own_aliases)))
+                for alias in own_aliases:
+                    base_prefix, ext = namespaces.split_prefix(alias.mailprefix)
+                    if ext is None or base_prefix != ns.mailprefix or alias.domain_id != ns.domain_id:
+                        add_error('namespace_alias', "%s is not in the namespace of %s." % (alias.address, ns.address))
+
+            if self.delivery_mailbox_id is not None:
+                dm = cast(EmailAlias, self.delivery_mailbox)
+                base_prefix, ext = namespaces.split_prefix(dm.mailprefix)
+                if dm.user_id != self.pk:
+                    add_error('delivery_mailbox', "The delivery mailbox must be an alias owned by this user.")
+                elif ext is None or base_prefix != ns.mailprefix or dm.domain_id != ns.domain_id:
+                    add_error('delivery_mailbox', "A sub-user's delivery mailbox must be an address in the "
+                                                  "namespace of %s (e.g. %s-name@%s)." %
+                              (ns.address, ns.mailprefix, ns.domain.name))
+        else:
+            mailbox = self.delivery_mailbox if self.delivery_mailbox_id is not None else None
+            if mailbox is not None and not namespaces.is_base_prefix(mailbox.mailprefix):
+                add_error('delivery_mailbox', "A user's delivery mailbox must be a base alias (without '-' or '+'). "
+                                              "To log in with %s, create a sub-user for it." % mailbox.address)
+
+            if not adding:
+                for alias in EmailAlias.objects.filter(user_id=self.pk, mailprefix__contains="-"):
+                    base = namespaces.get_base_alias(alias)
+                    if base is None or base.user_id != self.pk:
+                        add_error('namespace_alias', "%s is not in one of this user's namespaces." % alias.address)
+
+        if errors:
+            raise ValidationError(errors)
+
+    def _get_own_app_permissions(self) -> Set[MNApplicationPermission]:
         user_permissions = set(self.app_permissions.all())
         for group in self.app_groups.all():
             user_permissions.update(group.group_permissions.all())
         return user_permissions
 
+    def get_all_app_permissions(self) -> Set[MNApplicationPermission]:
+        """
+        The effective permissions of this user: direct permissions and permissions via groups. For sub-users,
+        these are intersected with the namespace owner's permissions, so revoking a permission from the owner
+        also revokes it from all their sub-users.
+        """
+        user_permissions = self._get_own_app_permissions()
+        owner = self.namespace_owner
+        if owner is not None:
+            user_permissions &= owner._get_own_app_permissions()
+        return user_permissions
+
+    def get_effective_app_groups(self) -> List[MNGroup]:
+        """
+        The groups this user is a member of. For sub-users, only groups the namespace owner is a direct member
+        of are effective.
+        """
+        groups = list(self.app_groups.all())
+        owner = self.namespace_owner
+        if owner is not None:
+            owner_group_ids = set(owner.app_groups.values_list("pk", flat=True))
+            groups = [g for g in groups if g.pk in owner_group_ids]
+        return groups
+
+    def get_ineffective_app_permissions(self) -> Set[MNApplicationPermission]:
+        """
+        Permissions assigned to this sub-user (directly or via groups) that have no effect because the
+        namespace owner doesn't have them.
+        """
+        return self._get_own_app_permissions() - self.get_all_app_permissions()
+
+    def get_ineffective_app_groups(self) -> List[MNGroup]:
+        effective = set(g.pk for g in self.get_effective_app_groups())
+        return [g for g in self.app_groups.all() if g.pk not in effective]
+
     def get_all_app_permission_strings(self) -> List[str]:
         return cast(List[str], [p.permission_name for p in self.get_all_app_permissions()])
 
     def has_app_permission(self, perm: str) -> bool:
-        return perm in self.get_all_app_permissions()
+        return perm in self.get_all_app_permission_strings()
 
     def has_app_permissions(self, perms: Iterable[str]) -> bool:
         return set(self.get_all_app_permission_strings()).issuperset(set(perms))
@@ -379,6 +669,26 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.Permissi
         anon.uuid = "00000000-0000-0000-0000-000000000001"
         anon.identifier = "anonymous"
         return anon
+
+
+@receiver(post_delete, sender=EmailAlias)
+def delete_owner_aliases_with_base_alias(sender: Any, instance: EmailAlias, **kwargs: Any) -> None:
+    """
+    Deleting a base alias deletes its owner's aliases in its namespace (owner aliases). Sub-users are
+    deleted through the ``namespace_alias`` foreign key's CASCADE.
+    """
+    from mailauth import namespaces
+
+    if instance.user_id is None or not namespaces.is_base_prefix(instance.mailprefix):
+        return
+
+    EmailAlias.objects.filter(
+        user_id=instance.user_id,
+        domain_id=instance.domain_id,
+        mailprefix__startswith=instance.mailprefix + namespaces.DASHEXT_SEPARATOR,
+        # never delete a user through its delivery mailbox from here
+        mnuser__isnull=True,
+    ).delete()
 
 
 class MNServiceUser(PasswordMaskMixin, models.Model):
