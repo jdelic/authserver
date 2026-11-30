@@ -4,6 +4,7 @@ from django.contrib.auth import authenticate
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
+from django.utils.html import escape
 
 from authserver.selfservice_views import DASHBOARD_TAB_SUBUSERS
 from mailauth import models
@@ -35,7 +36,7 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
         self.assertEqual(200, response.status_code)
         self.assertEqual(DASHBOARD_TAB_SUBUSERS, response.context["active_tab"])
         self.assertContains(response, 'data-dashboard-tab="logins"')
-        self.assertContains(response, "info-x@example.com")
+        self.assertContains(response, "info-x<wbr>@example.com")
         self.assertContains(response, reverse("selfservice-subuser-edit", args=[sub.pk]))
         # only the owner's namespaces, never someone else's
         self.assertEqual(["info@example.com", "jonas@example.com"],
@@ -46,7 +47,7 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
         self.assertEqual(200, response.status_code)
         self.assertIn("no-cache", response["Cache-Control"])
         password = response.context["password"]
-        self.assertContains(response, password)
+        self.assertContains(response, escape(password))
 
         sub = models.MNUser.objects.get(identifier="jonas-failsafe@example.com")
         self.assertEqual(self.owner_alias, sub.namespace_alias)
@@ -196,11 +197,6 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
         self.assertContains(response, "info-news@example.com")
         self.assertTrue(models.EmailAlias.objects.filter(pk=self.info_alias.pk).exists())
 
-        # bulk delete doesn't delete namespaces with content
-        response = self.client.post(reverse("selfservice-alias-bulk"),
-                                    {"action": "delete", "alias_ids": [self.info_alias.pk]}, follow=True)
-        self.assertContains(response, "Skipped info@example.com")
-        self.assertTrue(models.EmailAlias.objects.filter(pk=self.info_alias.pk).exists())
 
         response = self.client.post(url, {"confirm": "yes"})
         self.assertEqual(302, response.status_code)
@@ -208,6 +204,42 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
         self.assertFalse(models.MNUser.objects.filter(pk=sub.pk).exists())
         self.assertFalse(models.EmailAlias.objects.filter(pk=news.pk).exists())
         self.assertTrue(models.MNUser.objects.filter(pk=self.owner.pk).exists())
+
+    def test_bulk_deleting_base_aliases_with_subusers_needs_confirmation(self) -> None:
+        sub = self.make_subuser(self.info_alias, "x")
+        news = self.make_owner_alias("news", base=self.info_alias)
+        shop = models.EmailAlias.objects.create(mailprefix="shop", domain=self.domain, user=self.owner)
+        # the owner alias is selected too, but is deleted along with its base and only listed once
+        alias_ids = [self.info_alias.pk, news.pk, shop.pk, self.owner_alias.pk]
+        url = reverse("selfservice-alias-bulk")
+
+        response = self.client.post(url, {"action": "delete", "alias_ids": alias_ids})
+        self.assertEqual(200, response.status_code)
+        self.assertTemplateUsed(response, "selfservice/alias_delete_confirm.html")
+        content = response.content.decode("utf-8")
+        self.assertIn("info-x@example.com", content)
+        self.assertEqual(1, content.count("info-news@example.com"))
+        self.assertIn("shop@example.com", content)
+        # the primary delivery alias is never deleted, so it isn't offered either
+        self.assertNotIn("jonas@example.com", content)
+        self.assertEqual(4, models.EmailAlias.objects.filter(pk__in=alias_ids).count())
+        self.assertTrue(models.MNUser.objects.filter(pk=sub.pk).exists())
+
+        response = self.client.post(url, {"action": "delete", "alias_ids": alias_ids, "confirm": "yes"},
+                                    follow=True)
+        self.assertContains(response, "Deleted 3 aliases.")
+        self.assertContains(response, "Also deleted 1 login in their namespaces.")
+        self.assertContains(response, "Skipped 1 primary delivery alias.")
+        self.assertEqual([self.owner_alias.pk], list(models.EmailAlias.objects.filter(pk__in=alias_ids)
+                                                      .values_list("pk", flat=True)))
+        self.assertFalse(models.MNUser.objects.filter(pk=sub.pk).exists())
+
+    def test_bulk_deleting_aliases_without_namespace_content_needs_no_confirmation(self) -> None:
+        shop = models.EmailAlias.objects.create(mailprefix="shop", domain=self.domain, user=self.owner)
+        response = self.client.post(reverse("selfservice-alias-bulk"),
+                                    {"action": "delete", "alias_ids": [shop.pk, self.info_alias.pk]}, follow=True)
+        self.assertContains(response, "Deleted 2 aliases.")
+        self.assertFalse(models.EmailAlias.objects.filter(pk__in=[shop.pk, self.info_alias.pk]).exists())
 
     def test_converting_base_alias_with_subusers_to_mailing_list_is_rejected(self) -> None:
         self.make_subuser(self.info_alias, "x")

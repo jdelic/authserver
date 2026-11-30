@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Any, Optional, cast
 from urllib.parse import parse_qs, urlsplit
 
@@ -294,6 +295,13 @@ class EmailAliasCreateView(SelfServiceAccessMixin, DashboardContextMixin, View):
         return self.render_dashboard(request, alias_form=form, active_tab=DASHBOARD_TAB_ALIASES, status=400)
 
 
+@dataclass
+class NamespaceDeletion:
+    alias: EmailAlias
+    subusers: list[MNUser]
+    owner_aliases: list[EmailAlias]
+
+
 class EmailAliasActionMixin(SelfServiceAccessMixin):
     subuser_allowed = False
 
@@ -342,9 +350,10 @@ class EmailAliasDeleteView(EmailAliasActionMixin, View):
         subusers, owner_aliases = self.get_namespace_dependents(alias)
         if (subusers or owner_aliases) and request.POST.get("confirm") != "yes":
             return render(request, self.template_name, {
-                "alias": alias,
-                "subusers": subusers,
-                "owner_aliases": owner_aliases,
+                "title": f"Delete {alias_address}?",
+                "namespaces": [NamespaceDeletion(alias, subusers, owner_aliases)],
+                "other_aliases": [],
+                "form_action": request.path,
             })
 
         alias.delete()
@@ -391,32 +400,54 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
             messages.success(request, f"Unblocked {len(aliases)} alias{'es' if len(aliases) != 1 else ''}.")
             return redirect(get_dashboard_url(DASHBOARD_TAB_ALIASES))
 
-        deleted_count = 0
-        skipped_primary = 0
-        skipped_namespaces = []
+        delivery_mailbox_id = cast(MNUser, request.user).delivery_mailbox_id
+        skipped_primary = len([alias for alias in aliases if alias.id == delivery_mailbox_id])
+        aliases = [alias for alias in aliases if alias.id != delivery_mailbox_id]
+
+        # base aliases whose namespace holds sub-users or owner aliases are deleted together with them, after the
+        # user confirmed the complete list
+        namespace_deletions: list[NamespaceDeletion] = []
+        cascaded_alias_ids: set[int] = set()
         for alias in aliases:
-            if request.user.delivery_mailbox_id == alias.id:
-                skipped_primary += 1
-                continue
             subusers, owner_aliases = self.get_namespace_dependents(alias)
             if subusers or owner_aliases:
-                skipped_namespaces.append(f"{alias.mailprefix}@{alias.domain.name}")
-                continue
-            alias.delete()
-            deleted_count += 1
+                namespace_deletions.append(NamespaceDeletion(alias, subusers, owner_aliases))
+                cascaded_alias_ids.update(owner_alias.id for owner_alias in owner_aliases)
+        namespace_alias_ids = {entry.alias.id for entry in namespace_deletions}
+        other_aliases = [alias for alias in aliases
+                         if alias.id not in namespace_alias_ids and alias.id not in cascaded_alias_ids]
 
-        if deleted_count:
-            messages.success(request, f"Deleted {deleted_count} alias{'es' if deleted_count != 1 else ''}.")
+        if namespace_deletions and request.POST.get("confirm") != "yes":
+            return render(request, EmailAliasDeleteView.template_name, {
+                "title": f"Delete {len(aliases)} alias{'es' if len(aliases) != 1 else ''}?",
+                "namespaces": namespace_deletions,
+                "other_aliases": other_aliases,
+                "form_action": request.path,
+                "bulk_alias_ids": [alias.id for alias in aliases],
+            })
+
+        selected_ids = {alias.id for alias in aliases}
+        cascaded_logins = sum(len(entry.subusers) for entry in namespace_deletions)
+        cascaded_aliases = len(cascaded_alias_ids - selected_ids)
+        with transaction.atomic():
+            for entry in namespace_deletions:
+                entry.alias.delete()
+            for alias in other_aliases:
+                alias.delete()
+
+        if aliases:
+            messages.success(request, f"Deleted {len(aliases)} alias{'es' if len(aliases) != 1 else ''}.")
+        if cascaded_logins or cascaded_aliases:
+            parts = []
+            if cascaded_logins:
+                parts.append(f"{cascaded_logins} login{'s' if cascaded_logins != 1 else ''}")
+            if cascaded_aliases:
+                parts.append(f"{cascaded_aliases} alias{'es' if cascaded_aliases != 1 else ''}")
+            messages.success(request, f"Also deleted {' and '.join(parts)} in their namespaces.")
         if skipped_primary:
             messages.warning(
                 request,
                 f"Skipped {skipped_primary} primary delivery alias{'es' if skipped_primary != 1 else ''}.",
-            )
-        if skipped_namespaces:
-            messages.warning(
-                request,
-                "Skipped %s: deleting them also deletes logins or aliases in their namespace. Delete them one by "
-                "one to review and confirm that." % ", ".join(skipped_namespaces),
             )
         return redirect(get_dashboard_url(DASHBOARD_TAB_ALIASES))
 

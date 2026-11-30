@@ -261,6 +261,9 @@ class SubUserCreateForm(forms.Form):
         namespace_field.label_from_instance = (  # type: ignore[attr-defined]
             lambda alias: "%s-…@%s" % (alias.mailprefix, alias.domain.name)
         )
+        # preselect the owner's own namespace instead of whichever base alias sorts first
+        if owner.delivery_mailbox_id is not None and "namespace" not in self.initial:
+            self.initial["namespace"] = owner.delivery_mailbox_id
         self.fields["extension"].widget.attrs["placeholder"] = "failsafe"
         self.fields["fullname"].widget.attrs["placeholder"] = "Name shown to applications"
         for field in self.fields.values():
