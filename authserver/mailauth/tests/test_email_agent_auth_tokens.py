@@ -95,3 +95,53 @@ class EmailAgentAuthTokenTests(TestCase):
 
         self.assertEqual(401, response.status_code)
         self.assertJSONEqual(response.content, {"valid": False})
+
+    def _make_subuser(self) -> models.MNUser:
+        sub = models.MNUser.objects.create_user(identifier="alice-bot@example.com", fullname="Bot", password="secret",
+                                                namespace_alias=self.alias)
+        sub_alias = models.EmailAlias.objects.create(mailprefix="alice-bot", domain=self.domain, user=sub)
+        sub.delivery_mailbox = sub_alias
+        sub.save()
+        return sub
+
+    def test_tokens_of_inactive_users_do_not_validate_and_are_not_burned(self) -> None:
+        token, raw_token = models.EmailAgentAuthToken.objects.issue_token(self.user)
+        self.user.is_active = False
+        self.user.save()
+
+        self.assertIsNone(models.EmailAgentAuthToken.objects.check_token(raw_token))
+        self.assertIsNone(models.EmailAgentAuthToken.objects.validate_and_burn(raw_token))
+        token.refresh_from_db()
+        self.assertFalse(token.burned)
+
+        # the token works again once the user is reactivated
+        self.user.is_active = True
+        self.user.save()
+        self.assertIsNotNone(models.EmailAgentAuthToken.objects.validate_and_burn(raw_token))
+
+    def test_tokens_of_subusers_require_an_active_owner(self) -> None:
+        sub = self._make_subuser()
+        _, raw_token = models.EmailAgentAuthToken.objects.issue_token(sub)
+        self.user.is_active = False
+        self.user.save()
+
+        self.assertIsNone(models.EmailAgentAuthToken.objects.check_token(raw_token))
+        response = self.client.post(
+            reverse("email-agent-auth-token-validate"),
+            data=json.dumps({"token": raw_token}),
+            content_type="application/json",
+            secure=True,
+        )
+        self.assertEqual(401, response.status_code)
+        self.assertJSONEqual(response.content, {"valid": False})
+
+        self.user.is_active = True
+        self.user.save()
+        response = self.client.post(
+            reverse("email-agent-auth-token-validate"),
+            data=json.dumps({"token": raw_token}),
+            content_type="application/json",
+            secure=True,
+        )
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("alice-bot@example.com", response.json()["creator"]["primary_email"])

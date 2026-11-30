@@ -764,7 +764,7 @@ class EmailAgentAuthTokenManager(Manager["EmailAgentAuthToken"]):
 
     def check_token(self, raw_token: str) -> Optional["EmailAgentAuthToken"]:
         token = self.get_by_raw_token(raw_token)
-        if token is None or token.burned:
+        if token is None or token.burned or not token.creator.is_login_allowed:
             return None
         return token
 
@@ -784,7 +784,9 @@ class EmailAgentAuthTokenManager(Manager["EmailAgentAuthToken"]):
         if token is None:
             return None
 
-        if token.burned:
+        # tokens of users who may not log in (inactive, or a sub-user of an inactive owner) are rejected but not
+        # burned, so they work again if the user is reactivated
+        if token.burned or not token.creator.is_login_allowed:
             return None
 
         token.burn()
