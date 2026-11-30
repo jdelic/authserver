@@ -1,0 +1,32 @@
+{% extends "registration/base.html" %}
+
+{% block title %}Delete alias | {{ company_name }}{% endblock %}
+
+{% block body %}
+    <div class="mx-auto w-full max-w-3xl">
+        <section class="panel">
+            <a href="{% url 'selfservice-dashboard' %}?tab=aliases" class="inline-flex items-center gap-2 text-sm font-semibold text-slate-500 transition hover:text-slate-700">← Back to aliases</a>
+            <p class="mt-6 text-sm font-semibold uppercase tracking-[0.28em] text-amber-600">Email Alias</p>
+            <h1 class="mt-3 text-3xl font-semibold text-slate-950">Delete {{ alias.address }}?</h1>
+            <p class="mt-3 text-sm leading-6 text-slate-600">Everything in the namespace <strong>{{ alias.mailprefix }}-…@{{ alias.domain.name }}</strong> is deleted with it:</p>
+            <ul class="mt-4 space-y-3 text-sm text-slate-700">
+                {% for subuser in subusers %}
+                    <li data-deleted-subuser>
+                        login {% if subuser.delivery_mailbox %}{{ subuser.delivery_mailbox.address }}{% else %}{{ subuser.identifier }}{% endif %}{% if subuser.fullname %} ({{ subuser.fullname }}){% endif %}
+                        {% for service_user in subuser.mnserviceuser_set.all %}{% if forloop.first %}, with service user{{ subuser.mnserviceuser_set.all|length|pluralize }} {% endif %}{{ service_user.username }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                    </li>
+                {% endfor %}
+                {% for owner_alias in owner_aliases %}
+                    <li data-deleted-alias>alias {{ owner_alias.address }}</li>
+                {% endfor %}
+            </ul>
+
+            <form method="post" class="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                {% csrf_token %}
+                <input type="hidden" name="confirm" value="yes" />
+                <a href="{% url 'selfservice-dashboard' %}?tab=aliases" class="btn btn-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">Delete everything</button>
+            </form>
+        </section>
+    </div>
+{% endblock %}

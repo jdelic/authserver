@@ -1,20 +1,23 @@
-from typing import Any, Optional
+from typing import Any, Optional, cast
 from urllib.parse import parse_qs, urlsplit
 
 from django.contrib import messages
 from django.contrib.auth import logout
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import LoginView
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.cache import add_never_cache_headers
 from django.views import View
 from oauth2_provider.models import get_application_model
 from authserver.selfservice_forms import EmailAliasCreateForm, MailingListSettingsForm, SelfServiceAuthenticationForm, \
-    ServiceUserCreateForm
+    ServiceUserCreateForm, SubUserCreateForm, SubUserEditForm
+from mailauth import namespaces
+from mailauth.forms import generate_password
 from mailauth.models import EmailAlias, EmailAgentAuthToken, MailingList, MNServiceUser, MNUser
 
 
@@ -24,12 +27,19 @@ DASHBOARD_TAB_ALIASES = "aliases"
 DASHBOARD_TAB_MAILING_LISTS = "mailing-lists"
 DASHBOARD_TAB_SERVICE_USERS = "service-users"
 DASHBOARD_TAB_EMAIL_AGENT_TOKENS = "email-agent-tokens"
+DASHBOARD_TAB_SUBUSERS = "logins"
 VALID_DASHBOARD_TABS = {
     DASHBOARD_TAB_ALIASES,
     DASHBOARD_TAB_MAILING_LISTS,
     DASHBOARD_TAB_SERVICE_USERS,
     DASHBOARD_TAB_EMAIL_AGENT_TOKENS,
+    DASHBOARD_TAB_SUBUSERS,
 }
+# sub-users can't manage aliases, mailing lists or sub-users
+SUBUSER_DASHBOARD_TABS = [
+    DASHBOARD_TAB_SERVICE_USERS,
+    DASHBOARD_TAB_EMAIL_AGENT_TOKENS,
+]
 
 
 def get_dashboard_url(tab: str = DASHBOARD_TAB_ALIASES) -> str:
@@ -103,10 +113,35 @@ class DashboardContextMixin:
     def get_email_agent_tokens(self, user: MNUser) -> QuerySet[EmailAgentAuthToken]:
         return EmailAgentAuthToken.objects.filter(creator=user).order_by("-created_at")
 
+    def get_namespaces(self, user: MNUser) -> list[dict[str, Any]]:
+        """
+        The user's namespaces (base aliases) with their sub-users, for the "Logins" tab.
+        """
+        subusers_by_namespace: dict[int, list[MNUser]] = {}
+        subusers = (
+            MNUser.objects.filter(namespace_alias__user=user)
+            .select_related("delivery_mailbox__domain", "namespace_alias__user")
+            .prefetch_related("app_permissions", "app_groups__group_permissions")
+            .order_by("identifier")
+        )
+        for subuser in subusers:
+            subusers_by_namespace.setdefault(subuser.namespace_alias_id, []).append(subuser)  # type: ignore[arg-type]
+        return [
+            {"alias": base, "subusers": subusers_by_namespace.get(base.pk, [])}
+            for base in namespaces.owner_base_aliases(user)
+        ]
+
+    def get_available_tabs(self, user: MNUser) -> list[str]:
+        if user.is_subuser:
+            return SUBUSER_DASHBOARD_TABS
+        return [DASHBOARD_TAB_ALIASES, DASHBOARD_TAB_MAILING_LISTS, DASHBOARD_TAB_SUBUSERS,
+                DASHBOARD_TAB_SERVICE_USERS, DASHBOARD_TAB_EMAIL_AGENT_TOKENS]
+
     def get_active_tab(self, request: HttpRequest, active_tab: Optional[str] = None) -> str:
-        candidate = active_tab or request.GET.get("tab", DASHBOARD_TAB_ALIASES)
-        if candidate not in VALID_DASHBOARD_TABS:
-            return DASHBOARD_TAB_ALIASES
+        available = self.get_available_tabs(cast(MNUser, request.user))
+        candidate = active_tab or request.GET.get("tab", available[0])
+        if candidate not in available:
+            return available[0]
         return candidate
 
     def get_dashboard_context(
@@ -115,19 +150,31 @@ class DashboardContextMixin:
         alias_form: Optional[EmailAliasCreateForm] = None,
         service_user_form: Optional[ServiceUserCreateForm] = None,
         active_tab: Optional[str] = None,
+        subuser_form: Optional[SubUserCreateForm] = None,
     ) -> dict[str, Any]:
-        user = request.user
-        return {
-            "alias_form": alias_form if alias_form is not None else EmailAliasCreateForm(user),
+        user = cast(MNUser, request.user)
+        context = {
             "service_user_form": (
                 service_user_form if service_user_form is not None else ServiceUserCreateForm(user)
             ),
-            "aliases": self.get_aliases(user),
             "active_tab": self.get_active_tab(request, active_tab),
+            "available_tabs": self.get_available_tabs(user),
             "email_agent_tokens": self.get_email_agent_tokens(user),
-            "mailing_lists": self.get_mailing_lists(user),
             "service_users": self.get_service_users(user),
-        }
+            "is_subuser": user.is_subuser,
+        }  # type: dict[str, Any]
+        if user.is_subuser:
+            context["namespace_alias"] = user.namespace_alias
+            context["namespace_owner"] = user.namespace_owner
+        else:
+            context.update({
+                "alias_form": alias_form if alias_form is not None else EmailAliasCreateForm(user),
+                "subuser_form": subuser_form if subuser_form is not None else SubUserCreateForm(user),
+                "aliases": self.get_aliases(user),
+                "mailing_lists": self.get_mailing_lists(user),
+                "namespaces": self.get_namespaces(user),
+            })
+        return context
 
     def render_dashboard(
         self,
@@ -136,6 +183,7 @@ class DashboardContextMixin:
         service_user_form: Optional[ServiceUserCreateForm] = None,
         active_tab: Optional[str] = None,
         status: int = 200,
+        subuser_form: Optional[SubUserCreateForm] = None,
     ) -> HttpResponse:
         return render(
             request,
@@ -145,6 +193,7 @@ class DashboardContextMixin:
                 alias_form=alias_form,
                 service_user_form=service_user_form,
                 active_tab=active_tab,
+                subuser_form=subuser_form,
             ),
             status=status,
         )
@@ -152,6 +201,8 @@ class DashboardContextMixin:
 
 class SelfServiceAccessMixin(LoginRequiredMixin):
     login_url = "authserver-login"
+    # sub-users can't manage aliases, mailing lists or sub-users
+    subuser_allowed = True
 
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         if request.session.get(SERVICE_USER_SESSION_KEY):
@@ -164,6 +215,9 @@ class SelfServiceAccessMixin(LoginRequiredMixin):
 
         if request.user.is_authenticated and request.user.is_staff:
             return redirect("/admin/")
+
+        if request.user.is_authenticated and cast(MNUser, request.user).is_subuser and not self.subuser_allowed:
+            raise PermissionDenied("This login can't manage aliases, mailing lists or logins.")
 
         return super().dispatch(request, *args, **kwargs)
 
@@ -229,6 +283,8 @@ class SelfServiceLogoutView(View):
 
 
 class EmailAliasCreateView(SelfServiceAccessMixin, DashboardContextMixin, View):
+    subuser_allowed = False
+
     def post(self, request: HttpRequest) -> HttpResponse:
         form = EmailAliasCreateForm(request.user, request.POST)
         if form.is_valid():
@@ -239,8 +295,26 @@ class EmailAliasCreateView(SelfServiceAccessMixin, DashboardContextMixin, View):
 
 
 class EmailAliasActionMixin(SelfServiceAccessMixin):
+    subuser_allowed = False
+
     def get_owned_alias(self, alias_id: int, request: HttpRequest) -> EmailAlias:
         return get_object_or_404(EmailAlias.objects.select_related("domain"), pk=alias_id, user=request.user)
+
+    def get_namespace_dependents(self, alias: EmailAlias) -> tuple[list[MNUser], list[EmailAlias]]:
+        """
+        What deleting a base alias deletes along with it: the sub-users and the owner aliases in its namespace.
+        """
+        if not namespaces.is_base_prefix(alias.mailprefix):
+            return [], []
+        subusers = list(
+            alias.namespace_members.select_related("delivery_mailbox__domain")
+            .prefetch_related("mnserviceuser_set").order_by("identifier")
+        )
+        owner_aliases = list(
+            namespaces.namespace_aliases(alias).filter(user_id=alias.user_id).select_related("domain")
+            .order_by("mailprefix")
+        )
+        return subusers, owner_aliases
 
 
 class EmailAliasBlockToggleView(EmailAliasActionMixin, View):
@@ -256,12 +330,23 @@ class EmailAliasBlockToggleView(EmailAliasActionMixin, View):
 
 
 class EmailAliasDeleteView(EmailAliasActionMixin, View):
+    template_name = "selfservice/alias_delete_confirm.html"
+
     def post(self, request: HttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_alias(alias_id, request)
         if request.user.delivery_mailbox_id == alias.id:
             messages.error(request, "You cannot delete your primary delivery alias.")
             return redirect(get_dashboard_url(DASHBOARD_TAB_ALIASES))
         alias_address = f"{alias.mailprefix}@{alias.domain.name}"
+
+        subusers, owner_aliases = self.get_namespace_dependents(alias)
+        if (subusers or owner_aliases) and request.POST.get("confirm") != "yes":
+            return render(request, self.template_name, {
+                "alias": alias,
+                "subusers": subusers,
+                "owner_aliases": owner_aliases,
+            })
+
         alias.delete()
         messages.success(request, f"Deleted alias {alias_address}.")
         return redirect(get_dashboard_url(DASHBOARD_TAB_ALIASES))
@@ -308,9 +393,14 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
 
         deleted_count = 0
         skipped_primary = 0
+        skipped_namespaces = []
         for alias in aliases:
             if request.user.delivery_mailbox_id == alias.id:
                 skipped_primary += 1
+                continue
+            subusers, owner_aliases = self.get_namespace_dependents(alias)
+            if subusers or owner_aliases:
+                skipped_namespaces.append(f"{alias.mailprefix}@{alias.domain.name}")
                 continue
             alias.delete()
             deleted_count += 1
@@ -322,11 +412,18 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
                 request,
                 f"Skipped {skipped_primary} primary delivery alias{'es' if skipped_primary != 1 else ''}.",
             )
+        if skipped_namespaces:
+            messages.warning(
+                request,
+                "Skipped %s: deleting them also deletes logins or aliases in their namespace. Delete them one by "
+                "one to review and confirm that." % ", ".join(skipped_namespaces),
+            )
         return redirect(get_dashboard_url(DASHBOARD_TAB_ALIASES))
 
 
 class MailingListBaseView(SelfServiceAccessMixin, View):
     template_name = "selfservice/mailing_list_form.html"
+    subuser_allowed = False
 
     def get_owned_user_alias(self, request: HttpRequest, alias_id: int) -> EmailAlias:
         return get_object_or_404(
@@ -400,7 +497,8 @@ class EmailAliasConvertToMailingListView(MailingListBaseView):
                 alias.full_clean()
                 alias.save(update_fields=["user", "forward_to"])
         except ValidationError as exc:
-            form.add_error(None, exc)
+            # model errors may name fields this form doesn't have
+            form.add_error(None, ValidationError(exc.messages))
             return self.render_form(request, alias, form, "Convert Alias To Mailing List", status=400)
 
         messages.success(request, f"Converted {alias.mailprefix}@{alias.domain.name} into a mailing list.")
@@ -530,3 +628,97 @@ class EmailAgentAuthTokenBurnView(SelfServiceAccessMixin, View):
         else:
             messages.info(request, f"Email agent auth token {token.token_hint} was already burned.")
         return redirect(get_dashboard_url(DASHBOARD_TAB_EMAIL_AGENT_TOKENS))
+
+
+class SubUserMixin(SelfServiceAccessMixin):
+    subuser_allowed = False
+
+    def get_subuser(self, request: HttpRequest, user_id: Any) -> MNUser:
+        return get_object_or_404(
+            MNUser.objects.select_related("delivery_mailbox__domain", "namespace_alias__domain"),
+            pk=user_id,
+            namespace_alias__user=request.user,
+        )
+
+    def render_password(self, request: HttpRequest, subuser: MNUser, password: str, created: bool) -> HttpResponse:
+        response = render(request, "selfservice/subuser_password.html", {
+            "subuser": subuser,
+            "password": password,
+            "created": created,
+        })
+        add_never_cache_headers(response)
+        return response
+
+
+class SubUserCreateView(SubUserMixin, DashboardContextMixin, View):
+    def post(self, request: HttpRequest) -> HttpResponse:
+        form = SubUserCreateForm(cast(MNUser, request.user), request.POST)
+        if form.is_valid():
+            try:
+                subuser, password = form.save()
+            except ValidationError as exc:
+                form.add_error(None, ValidationError(exc.messages))
+            else:
+                return self.render_password(request, subuser, password, created=True)
+        return self.render_dashboard(request, subuser_form=form, active_tab=DASHBOARD_TAB_SUBUSERS, status=400)
+
+
+class SubUserEditView(SubUserMixin, View):
+    template_name = "selfservice/subuser_form.html"
+
+    def render_form(self, request: HttpRequest, subuser: MNUser, form: SubUserEditForm,
+                    status: int = 200) -> HttpResponse:
+        return render(request, self.template_name, {"subuser": subuser, "form": form}, status=status)
+
+    def get(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+        subuser = self.get_subuser(request, user_id)
+        return self.render_form(request, subuser, SubUserEditForm(cast(MNUser, request.user), instance=subuser))
+
+    def post(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+        subuser = self.get_subuser(request, user_id)
+        form = SubUserEditForm(cast(MNUser, request.user), request.POST, instance=subuser)
+        if not form.is_valid():
+            return self.render_form(request, subuser, form, status=400)
+        form.save()
+        messages.success(request, f"Updated login {subuser.identifier}.")
+        return redirect(get_dashboard_url(DASHBOARD_TAB_SUBUSERS))
+
+
+class SubUserPasswordResetView(SubUserMixin, View):
+    def post(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+        subuser = self.get_subuser(request, user_id)
+        password = generate_password(24)
+        subuser.set_password(password)
+        subuser.save(update_fields=["password"])
+        return self.render_password(request, subuser, password, created=False)
+
+
+class SubUserActiveToggleView(SubUserMixin, View):
+    is_active = True
+
+    def post(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+        subuser = self.get_subuser(request, user_id)
+        subuser.is_active = self.is_active
+        subuser.save(update_fields=["is_active"])
+        action = "Activated" if self.is_active else "Deactivated"
+        messages.success(request, f"{action} login {subuser.identifier}.")
+        return redirect(get_dashboard_url(DASHBOARD_TAB_SUBUSERS))
+
+
+class SubUserDeleteView(SubUserMixin, View):
+    template_name = "selfservice/subuser_delete_confirm.html"
+
+    def get(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+        subuser = self.get_subuser(request, user_id)
+        return render(request, self.template_name, {
+            "subuser": subuser,
+            "service_users": MNServiceUser.objects.filter(user=subuser).order_by("username"),
+            "email_agent_token_count": EmailAgentAuthToken.objects.filter(creator=subuser).count(),
+        })
+
+    def post(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+        subuser = self.get_subuser(request, user_id)
+        identifier = subuser.identifier
+        subuser.delete()
+        messages.success(request, f"Deleted login {identifier}.")
+        return redirect(get_dashboard_url(DASHBOARD_TAB_SUBUSERS))

@@ -164,6 +164,14 @@ class EmailAlias(models.Model):
         return self.user_id is None and self.forward_to_id is None
 
     @property
+    def is_dashext(self) -> bool:
+        """
+        True for addresses like p-x@d, which lie in the namespace of the base alias p@d.
+        """
+        from mailauth import namespaces
+        return namespaces.is_dashext_prefix(self.mailprefix)
+
+    @property
     def address(self) -> str:
         return "%s@%s" % (self.mailprefix, self.domain.name if self.domain_id is not None else "")
 

@@ -11,56 +11,41 @@
                 <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-600">
                     Signed in as <strong>{{ request.user.identifier }}</strong>{% if request.user.delivery_mailbox %}, primary delivery alias <strong>{{ request.user.delivery_mailbox.mailprefix }}@{{ request.user.delivery_mailbox.domain.name }}</strong>{% endif %}.
                 </p>
+                {% if is_subuser %}
+                    <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-600" data-subuser-note>
+                        {% if namespace_owner %}
+                            This login belongs to <strong>{{ namespace_alias.address }}</strong>. Mail to this address is delivered to that account.
+                        {% else %}
+                            This login lives in the reserved namespace <strong>{{ namespace_alias.address }}</strong>. It has no mailbox.
+                        {% endif %}
+                    </p>
+                {% endif %}
             </div>
         </div>
     </section>
 
     <section class="panel mt-8" data-dashboard-tabs data-initial-tab="{{ active_tab }}">
         <div class="flex flex-wrap gap-2" role="tablist" aria-label="Dashboard sections">
-            <a
-                href="{% url 'selfservice-dashboard' %}?tab=aliases"
-                class="btn btn-sm {% if active_tab == 'aliases' %}btn-primary{% else %}btn-secondary{% endif %}"
-                data-dashboard-tab="aliases"
-                role="tab"
-                aria-selected="{% if active_tab == 'aliases' %}true{% else %}false{% endif %}"
-            >
-                Email Aliases
-            </a>
-            <a
-                href="{% url 'selfservice-dashboard' %}?tab=mailing-lists"
-                class="btn btn-sm {% if active_tab == 'mailing-lists' %}btn-primary{% else %}btn-secondary{% endif %}"
-                data-dashboard-tab="mailing-lists"
-                role="tab"
-                aria-selected="{% if active_tab == 'mailing-lists' %}true{% else %}false{% endif %}"
-            >
-                Mailing Lists
-            </a>
-            <a
-                href="{% url 'selfservice-dashboard' %}?tab=service-users"
-                class="btn btn-sm {% if active_tab == 'service-users' %}btn-primary{% else %}btn-secondary{% endif %}"
-                data-dashboard-tab="service-users"
-                role="tab"
-                aria-selected="{% if active_tab == 'service-users' %}true{% else %}false{% endif %}"
-            >
-                Service Users
-            </a>
-            <a
-                href="{% url 'selfservice-dashboard' %}?tab=email-agent-tokens"
-                class="btn btn-sm {% if active_tab == 'email-agent-tokens' %}btn-primary{% else %}btn-secondary{% endif %}"
-                data-dashboard-tab="email-agent-tokens"
-                role="tab"
-                aria-selected="{% if active_tab == 'email-agent-tokens' %}true{% else %}false{% endif %}"
-            >
-                Email Agent Tokens
-            </a>
+            {% for tab in available_tabs %}
+                <a
+                    href="{% url 'selfservice-dashboard' %}?tab={{ tab }}"
+                    class="btn btn-sm {% if active_tab == tab %}btn-primary{% else %}btn-secondary{% endif %}"
+                    data-dashboard-tab="{{ tab }}"
+                    role="tab"
+                    aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}"
+                >
+                    {% if tab == 'aliases' %}Email Aliases{% elif tab == 'mailing-lists' %}Mailing Lists{% elif tab == 'logins' %}Logins{% elif tab == 'service-users' %}Service Users{% elif tab == 'email-agent-tokens' %}Email Agent Tokens{% endif %}
+                </a>
+            {% endfor %}
         </div>
     </section>
 
+    {% if not is_subuser %}
     <section data-dashboard-panel="aliases" role="tabpanel" class="mt-8 space-y-6{% if active_tab != 'aliases' %} hidden{% endif %}">
         <div class="grid gap-6 xl:grid-cols-2">
             <article class="panel">
                 <h2 class="text-xl font-semibold text-slate-950">Create Email Alias</h2>
-                <p class="mt-2 text-sm leading-6 text-slate-600">Any registered domain on this server can be used for an alias.</p>
+                <p class="mt-2 text-sm leading-6 text-slate-600">Any registered domain on this server can be used for an alias. Need a separate login with its own password and permissions? Create it on the <a href="{% url 'selfservice-dashboard' %}?tab=logins" class="font-semibold text-slate-950" data-dashboard-tab-link="logins">Logins</a> tab.</p>
                 <form method="post" action="{% url 'selfservice-alias-create' %}" class="mt-6 space-y-5">
                     {% csrf_token %}
                     <div>
@@ -153,6 +138,8 @@
                                         <h3 class="min-w-0 break-all text-sm font-semibold text-slate-950 sm:text-base">{{ alias.mailprefix }}@{{ alias.domain.name }}</h3>
                                         {% if request.user.delivery_mailbox_id == alias.id %}
                                             <span class="badge badge-primary">Primary</span>
+                                        {% elif alias.is_dashext %}
+                                            <span class="badge badge-neutral" title="Mail to this address is delivered to you. It is not a separate login.">Label</span>
                                         {% else %}
                                             <span class="badge badge-neutral">Alias</span>
                                         {% endif %}
@@ -194,6 +181,7 @@
                                         </form>
                                     {% endif %}
                                     {% if request.user.delivery_mailbox_id != alias.id %}
+                                        {% if not alias.is_dashext %}
                                         <a
                                             href="{% url 'selfservice-alias-convert-mailing-list' alias.id %}"
                                             class="icon-btn icon-btn-neutral"
@@ -208,6 +196,7 @@
                                                 <path d="M14 14h8" />
                                             </svg>
                                         </a>
+                                        {% endif %}
                                         <form method="post" action="{% url 'selfservice-alias-delete' alias.id %}">
                                             {% csrf_token %}
                                             <button
@@ -315,6 +304,116 @@
             </div>
         </article>
     </section>
+
+    <section data-dashboard-panel="logins" role="tabpanel" class="mt-8 space-y-6{% if active_tab != 'logins' %} hidden{% endif %}">
+        <div class="grid gap-6 xl:grid-cols-2">
+            <article class="panel">
+                <h2 class="text-xl font-semibold text-slate-950">Create Login</h2>
+                <p class="mt-2 text-sm leading-6 text-slate-600">A login is a separate account inside the namespace of one of your aliases, for example <strong>yourname-failsafe@</strong> for <strong>yourname@</strong>. It has its own password and you choose which of your permissions it gets. Mail to its address is delivered to you, so you can always take it over. With mail permissions, it can open your mailbox.</p>
+                {% if namespaces %}
+                    <form method="post" action="{% url 'selfservice-subuser-create' %}" class="mt-6 space-y-5">
+                        {% csrf_token %}
+                        <div>
+                            <label for="{{ subuser_form.namespace.id_for_label }}" class="text-sm font-medium text-slate-700">{{ subuser_form.namespace.label }}</label>
+                            {{ subuser_form.namespace }}
+                            {% if subuser_form.namespace.errors %}
+                                <p class="mt-2 text-sm text-rose-600">{{ subuser_form.namespace.errors|join:", " }}</p>
+                            {% endif %}
+                        </div>
+                        <div>
+                            <label for="{{ subuser_form.extension.id_for_label }}" class="text-sm font-medium text-slate-700">{{ subuser_form.extension.label }}</label>
+                            {{ subuser_form.extension }}
+                            {% if subuser_form.extension.errors %}
+                                <p class="mt-2 text-sm text-rose-600">{{ subuser_form.extension.errors|join:", " }}</p>
+                            {% endif %}
+                            <p class="mt-2 text-xs text-slate-500">{{ subuser_form.extension.help_text }}</p>
+                        </div>
+                        <div>
+                            <label for="{{ subuser_form.fullname.id_for_label }}" class="text-sm font-medium text-slate-700">{{ subuser_form.fullname.label }}</label>
+                            {{ subuser_form.fullname }}
+                            {% if subuser_form.fullname.errors %}
+                                <p class="mt-2 text-sm text-rose-600">{{ subuser_form.fullname.errors|join:", " }}</p>
+                            {% endif %}
+                        </div>
+                        {% if subuser_form.non_field_errors %}
+                            <div class="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                                {{ subuser_form.non_field_errors|join:", " }}
+                            </div>
+                        {% endif %}
+                        <p class="text-xs text-slate-500">A password is generated and shown once after the login has been created.</p>
+                        <button type="submit" class="btn btn-primary">
+                            Create login
+                        </button>
+                    </form>
+                {% else %}
+                    <p class="mt-6 rounded-3xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-8 text-sm text-slate-500">You need an alias without '-' first. Logins are created in its namespace.</p>
+                {% endif %}
+            </article>
+
+            <article class="panel">
+                <h2 class="text-xl font-semibold text-slate-950">Logins</h2>
+                <div class="mt-6 space-y-4">
+                    {% for namespace in namespaces %}
+                        <div class="rounded-3xl border border-slate-200 bg-slate-50/70 p-5" data-namespace="{{ namespace.alias.address }}">
+                            <div class="flex items-center justify-between gap-3">
+                                <h3 class="min-w-0 break-all text-sm font-semibold text-slate-950 sm:text-base">{{ namespace.alias.mailprefix }}-…@{{ namespace.alias.domain.name }}</h3>
+                                <span class="badge badge-neutral">{{ namespace.subusers|length }}</span>
+                            </div>
+                            <div class="mt-4 space-y-3">
+                                {% for subuser in namespace.subusers %}
+                                    <article class="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm" data-subuser-row>
+                                        <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                                            <div class="min-w-0">
+                                                <div class="flex flex-wrap items-center gap-2">
+                                                    <h4 class="min-w-0 break-all text-sm font-semibold text-slate-950">{% if subuser.delivery_mailbox %}{{ subuser.delivery_mailbox.address }}{% else %}{{ subuser.identifier }}{% endif %}</h4>
+                                                    {% if subuser.is_active %}
+                                                        <span class="badge badge-primary">Active</span>
+                                                    {% else %}
+                                                        <span class="badge badge-danger">Inactive</span>
+                                                    {% endif %}
+                                                </div>
+                                                <p class="mt-1 text-sm text-slate-600">{{ subuser.fullname }}</p>
+                                                <p class="mt-1 text-xs text-slate-500">
+                                                    {% with permissions=subuser.get_all_app_permission_strings groups=subuser.get_effective_app_groups %}
+                                                        Permissions: {% if permissions %}{{ permissions|join:", " }}{% else %}none{% endif %}
+                                                        · Groups: {% if groups %}{% for group in groups %}{{ group.name }}{% if not forloop.last %}, {% endif %}{% endfor %}{% else %}none{% endif %}
+                                                    {% endwith %}
+                                                </p>
+                                            </div>
+                                            <div class="flex flex-wrap gap-2">
+                                                <a href="{% url 'selfservice-subuser-edit' subuser.pk %}" class="btn btn-secondary btn-sm">Edit</a>
+                                                <form method="post" action="{% url 'selfservice-subuser-password' subuser.pk %}">
+                                                    {% csrf_token %}
+                                                    <button type="submit" class="btn btn-warning-soft btn-sm">New password</button>
+                                                </form>
+                                                {% if subuser.is_active %}
+                                                    <form method="post" action="{% url 'selfservice-subuser-deactivate' subuser.pk %}">
+                                                        {% csrf_token %}
+                                                        <button type="submit" class="btn btn-danger-soft btn-sm">Deactivate</button>
+                                                    </form>
+                                                {% else %}
+                                                    <form method="post" action="{% url 'selfservice-subuser-activate' subuser.pk %}">
+                                                        {% csrf_token %}
+                                                        <button type="submit" class="btn btn-success-soft btn-sm">Activate</button>
+                                                    </form>
+                                                {% endif %}
+                                                <a href="{% url 'selfservice-subuser-delete' subuser.pk %}" class="btn btn-primary btn-sm">Delete</a>
+                                            </div>
+                                        </div>
+                                    </article>
+                                {% empty %}
+                                    <p class="text-sm text-slate-500">No logins in this namespace yet.</p>
+                                {% endfor %}
+                            </div>
+                        </div>
+                    {% empty %}
+                        <p class="rounded-3xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-8 text-sm text-slate-500">You don't have any aliases without '-' yet.</p>
+                    {% endfor %}
+                </div>
+            </article>
+        </div>
+    </section>
+    {% endif %}
 
     <section data-dashboard-panel="service-users" role="tabpanel" class="mt-8 space-y-6{% if active_tab != 'service-users' %} hidden{% endif %}">
         <div class="grid gap-6 xl:grid-cols-2">
@@ -487,6 +586,14 @@
                 button.addEventListener("click", (event) => {
                     event.preventDefault();
                     activateTab(button.dataset.dashboardTab || fallbackTab);
+                });
+            }
+
+            for (const link of document.querySelectorAll("[data-dashboard-tab-link]")) {
+                link.addEventListener("click", (event) => {
+                    event.preventDefault();
+                    activateTab(link.dataset.dashboardTabLink || fallbackTab);
+                    window.scrollTo({ top: 0 });
                 });
             }
 
