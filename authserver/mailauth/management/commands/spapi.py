@@ -216,7 +216,8 @@ class Command(BaseCommand):
                         "user".uuid="alias".user_id AND
                         "domain".name=user_domain AND
                         "alias".mailprefix=user_mailprefix AND
-                        "alias".domain_id="domain".id;
+                        "alias".domain_id="domain".id AND
+                        "user".is_active=TRUE;
 
                 SELECT "primary_alias".mailprefix || '@' || "primary_domain".name INTO primary_alias FROM
                         mailauth_mnuser AS "user",
@@ -233,7 +234,7 @@ class Command(BaseCommand):
                         "primary_domain".id="primary_alias".domain_id AND
                         "user".is_active=TRUE;
 
-                IF password IS NULL OR password = '' THEN
+                IF password IS NULL OR password = '' OR primary_alias IS NULL THEN
                     RETURN;
                 ELSE
                     RETURN QUERY SELECT email, password, primary_alias;

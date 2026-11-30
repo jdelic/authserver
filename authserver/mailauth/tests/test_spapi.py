@@ -98,3 +98,31 @@ class SPAPIServiceUserTests(TestCase):
             row = cursor.fetchone()
 
         self.assertIsNone(row)
+
+    def test_get_credentials_rejects_inactive_users(self) -> None:
+        self.user.is_active = False
+        self.user.save()
+        call_command("spapi", "install")
+
+        for email in ["alice@example.com", "svc-alice"]:
+            with self.subTest(email=email):
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT username, password, primary_alias FROM authserver_get_credentials(%s)",
+                        [email],
+                    )
+                    row = cursor.fetchone()
+                self.assertIsNone(row)
+
+    def test_get_credentials_rejects_users_without_delivery_mailbox(self) -> None:
+        self.user.delivery_mailbox = None
+        self.user.save()
+        call_command("spapi", "install")
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT username, password, primary_alias FROM authserver_get_credentials(%s)",
+                ["alice@example.com"],
+            )
+            row = cursor.fetchone()
+        self.assertIsNone(row)
