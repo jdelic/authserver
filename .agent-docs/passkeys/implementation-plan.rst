@@ -313,14 +313,17 @@ Relevant API: ``generate_registration_options``,
 4. Relationship to the namespaces plan
 --------------------------------------
 
-* Passkeys authenticate an ``MNUser``. Because dashext addresses are never
-  login names of a main user (namespaces plan §3 rule 9), a main user's
-  passkeys always carry one of their **base** aliases as account name, and a
-  sub-user's passkeys carry its dashext address. Separate identities in
-  the passkey picker always correspond to separate ``MNUser`` objects with
-  separate user handles, so one store (YubiKey, iCloud Keychain, password
-  manager) can hold a passkey for the main user **and** one for each
-  sub-user.
+* Passkeys authenticate an ``MNUser``. Every alias of a user is a login
+  name of that user (namespaces plan, decisions), so a main user's passkeys
+  carry whichever of their aliases they were logged in with as account name
+  (a base alias or an owner alias such as ``jonas-shop@d``), and a
+  sub-user's passkeys carry its dashext address. Account names alone
+  therefore don't tell a main user's passkeys from a sub-user's; the user
+  handle does: each ``MNUser`` has its own, so one store (YubiKey, iCloud
+  Keychain, password manager) can hold a passkey for the main user **and**
+  one for each sub-user. Passkeys registered under different aliases of the
+  same ``MNUser`` share its user handle, and platform authenticators may
+  keep only one of them (as with several base aliases today).
 * ``PasskeyBackend`` applies ``MNUser.is_login_allowed`` (namespaces plan §5).
 * Owners see and can delete sub-users' passkeys (§8.2), but cannot
   register passkeys for them — registration always happens in the

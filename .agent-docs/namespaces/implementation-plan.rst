@@ -3,6 +3,7 @@ Implementation plan: dashext namespaces and sub-users (user-model refactor)
 
 :Date: 2026-11-30
 :Status: PLANNED — not implemented
+:Revised: 2026-12-02 — rules 8 and 9 removed (see "Removed rules" in §3)
 
 This plan makes ownership of dashext addresses (``p-x@d``) explicit: the
 owner of a base alias ``p@d`` owns the namespace ``p-*@d`` and can create
@@ -32,13 +33,10 @@ Decisions confirmed by Jonas
   (admins remain unrestricted in the Django admin).
 * Sub-users' IMAP/SMTP credentials (and those of their service users)
   **open the owner's mailbox** — a sub-user is a mail delegate of the owner.
-* **Dashext aliases are not an extra login name of the main user.** If a
-  user wants a separate login under a dashext address, they create a
-  sub-user for it.
-* **Sub-users are the only way to log in with a dashext address.** A
-  dashext address that is not the delivery mailbox of a sub-user in the
-  matching namespace is refused by every login path (browser, OIDC,
-  checkpassword, spapi/IMAP/SMTP, passkeys).
+* **Every alias of a user is a login name of that user**, as today,
+  including dashext aliases the user owns (owner aliases). If a user wants a
+  *separate* login (own password, permissions, passkeys) under a dashext
+  address, they create a sub-user for it.
 * **Lifecycle: CASCADE.** A sub-user hangs off the base alias that defines
   its namespace. Deleting that base alias — or its owner, which deletes the
   owner's aliases — deletes every sub-user in the namespace. Moving or
@@ -52,13 +50,16 @@ Decisions confirmed by Jonas
   pre-upgrade check finds these rows before deploying.
 * **Owners may hold dashext aliases in their own namespace**, blacklisted
   or not. Such an alias changes nothing for mail except its own
-  ``blacklisted`` flag (block a leaked ``p-x@d``), works as a label, and is
-  never a login name. A main user's ``delivery_mailbox`` must be a base
-  alias.
-* **Mailbox access of sub-users is governed by the existing mail
-  permissions**, not by a separate flag: a sub-user opens the owner's
-  mailbox only through the permission-checked
-  ``authserver_get_credentials(email, required_permission)``.
+  ``blacklisted`` flag (block a leaked ``p-x@d``) and works as a label; like
+  every alias it is a login name of its owner (``blacklisted`` blocks mail,
+  not logins). A main user's ``delivery_mailbox`` must be a base alias.
+* **``authserver_get_credentials`` returns credentials, the caller decides
+  what they are good for.** Both variants return a row for every active
+  ``MNUser`` behind the given alias or service user name; the two-argument
+  variant only adds the permission check. Which variant a mail server calls
+  (with or without a permission) and what it does with a row whose
+  ``primary_alias`` is ``NULL`` is the caller's decision, not authserver's.
+  There is no separate "mailbox access" flag.
 
 
 1. Required background about authserver
@@ -198,7 +199,8 @@ All paths are relative to the repo root; the Django project lives in
   (e.g. ``jonas-shop@d`` owned by ``jonas``). Mail to it goes to the owner
   anyway; if it is ``blacklisted``, mail to that exact address is rejected
   (``authserver_resolve_alias`` checks the exact alias's ``blacklisted``
-  flag before normalizing). It is a label / block switch, never a login.
+  flag before normalizing). It is a label / block switch and, like every
+  alias, a login name of the owner — not a separate login.
 
 3. Rules
 --------
@@ -254,19 +256,21 @@ All paths are relative to the repo root; the Django project lives in
    alternative to deletion.
 7. Mail routing is unchanged: everything in the namespace is delivered to
    the owner of the base alias.
-8. Sub-users and their service users get mail credentials for the
-   **owner's mailbox**, and only through the permission-checked
-   ``authserver_get_credentials(email, required_permission)`` — whether a
-   sub-user may open the mailbox is decided by the same mail permissions as
-   for everyone else (§6, §7). There is no separate "mailbox access"
-   flag. Sub-users of a reserved alias have no owner and get no mail
-   credentials.
-9. **Dashext logins exist only as sub-users.** A login with a dashext
-   address succeeds only if that alias is the ``delivery_mailbox`` of a
-   sub-user whose ``namespace_alias`` is the alias's base alias. This is
-   checked **at login time** in every authentication path (§5, §6), not
-   only by model validation, as defense in depth against rows created
-   by bulk updates or raw SQL. Owner aliases are never logins.
+
+**Removed rules** (revision of 2026-12-02; the numbers are not reused):
+
+* *Former rule 8* ("sub-users get mail credentials for the owner's mailbox
+  only through the permission-checked ``authserver_get_credentials``
+  variant; sub-users of reserved aliases get no mail credentials"). It made
+  the two ``authserver_get_credentials`` variants disagree based on an
+  assumption about which one the caller *should* use. Both variants now
+  return the same rows, the two-argument variant filtered by permission;
+  sub-users still map to the owner's mailbox (§6).
+* *Former rule 9* ("a dashext address logs in only as the sub-user whose
+  delivery mailbox it is; owner aliases are never logins", checked at login
+  time in every path). Logins resolve an alias to the user it belongs to,
+  as before this plan; the cross-row rules (2, 3) are enforced by
+  validation and ``namespaces check`` (§10) reports drift.
 
 4. Data model and validation
 ----------------------------
@@ -332,10 +336,6 @@ command::
     def get_base_alias(alias: EmailAlias) -> Optional[EmailAlias]
     def is_in_namespace(alias_or_prefix, domain, owner: MNUser) -> bool
     def owner_base_aliases(owner: MNUser) -> QuerySet[EmailAlias]
-    def is_valid_login_alias(alias: EmailAlias) -> bool
-        # rule 9: base alias -> True; dashext alias -> True only if
-        # alias.user.namespace_alias is get_base_alias(alias) and
-        # alias.user.delivery_mailbox_id == alias.id
 
 Validation:
 
@@ -369,19 +369,18 @@ B adds its fields in a later migration.
 5. Authentication paths
 -----------------------
 
-Two checks apply everywhere a user is resolved for authentication:
+One check applies everywhere a user is resolved for authentication:
 
 * **Owner must be active** (rule 6): ``MNUser.is_login_allowed``
   (``is_active and (namespace_alias is None or
   namespace_alias.user is None or namespace_alias.user.is_active)``).
-* **Dashext login only as sub-user** (rule 9): when the login name is an
-  email address that resolves to an ``EmailAlias``,
-  ``namespaces.is_valid_login_alias(alias)`` must be True. Otherwise
-  authentication fails exactly like a wrong password (same message, same
-  timing path — still run the password hasher) so the rule does not leak
-  which addresses exist.
 
-Use them in:
+An email login name resolves to the user its ``EmailAlias`` belongs to,
+whatever kind of alias it is (base alias, owner alias or a sub-user's
+address); aliases without a user (mailing lists, reserved aliases) are no
+logins.
+
+Use it in:
 
 * ``MNUserAuthenticationBackend.authenticate`` (``mailauth/auth.py``) — for
   alias logins, service-user logins and staff identifier logins;
@@ -391,9 +390,6 @@ Use them in:
 * the passkey plan's ``PasskeyBackend`` (``is_login_allowed`` only — the login name
   there is the credential, not an alias);
 * the spapi SQL (§6).
-
-Staff ``identifier`` logins and service-user logins are not alias lookups;
-rule 9 does not apply to them (``is_login_allowed`` does).
 
 Existing sessions are not terminated by the deploy; they expire normally.
 
@@ -408,29 +404,29 @@ through the existing exact-match lookup. OIDC claims stay as they are —
 In ``mailauth/management/commands/spapi.py``:
 
 * ``authserver_get_credentials(email)`` and
-  ``authserver_get_credentials(email, required_permission)``: for a
-  sub-user (or a service user belonging to a sub-user), return the
-  **owner's** delivery mailbox as ``primary_alias``, and require both the
-  sub-user and the owner to be active. ``password`` stays the sub-user's
-  (or its service user's) own. The permission variant checks the
-  **sub-user's** permissions (``authserver_check_user_permission`` with the
-  sub-user's id).
+  ``authserver_get_credentials(email, required_permission)`` resolve a
+  login identically; the two-argument variant only adds the permission
+  check. Each returns a row for every **active** ``MNUser`` (rule 6: the
+  owner of a sub-user must be active, too) with a non-empty password
+  behind the given alias or service user name:
+
+  - ``password`` is the user's (or its service user's) own;
+  - ``primary_alias`` is the delivery mailbox the login maps to: a main
+    user's own delivery mailbox, a sub-user's **owner's** delivery mailbox
+    (sub-users and their service users are mail delegates of the owner);
+  - ``primary_alias`` is ``NULL`` if there is no such mailbox (a main user
+    without delivery mailbox, a sub-user of a reserved alias). The row is
+    still returned; whether it is usable is up to the caller. (This also
+    drops the ``primary_alias IS NULL`` filter the two-argument variant had
+    before this plan.)
+
+  The permission variant checks the **sub-user's** permissions
+  (``authserver_check_user_permission`` with the sub-user's id).
   Suggested SQL shape: ``LEFT JOIN mailauth_emailalias AS "ns" ON "ns".id =
-  "user".namespace_alias_id``, then join ``mailauth_mnuser AS "owner"`` with
-  ``"owner".uuid = COALESCE("ns".user_id, "user".uuid)`` and take the
-  primary alias from ``"owner".delivery_mailbox_id``.
-* The **one-argument** ``authserver_get_credentials(email)`` performs no
-  permission check, so it returns **no row for sub-users** and their
-  service users. Mail access for sub-users exists only through the
-  two-argument, permission-checked variant (rule 8).
-* Sub-users of a **reserved** alias (``"ns".user_id IS NULL``) get no row
-  from either variant: there is no owner mailbox.
-* Both ``authserver_get_credentials`` variants also enforce rule 9 for
-  ``@`` logins: if the looked-up alias's ``mailprefix`` contains ``-``,
-  require ``"user".namespace_alias_id IS NOT NULL``,
-  ``"user".delivery_mailbox_id = alias.id``, ``"ns".domain_id =
-  alias.domain_id`` and ``"ns".mailprefix = split_part(alias.mailprefix,
-  '-', 1)``; otherwise return no row.
+  "user".namespace_alias_id``, then ``LEFT JOIN mailauth_mnuser AS "owner"``
+  with ``"owner".uuid = CASE WHEN "user".namespace_alias_id IS NULL THEN
+  "user".uuid ELSE "ns".user_id END`` and ``LEFT JOIN`` the primary alias
+  from ``"owner".delivery_mailbox_id``.
 * ``authserver_iterate_users()``: exclude sub-users
   (``"user".namespace_alias_id IS NULL``) — they have no mailbox of their
   own, listing them would create phantom mailboxes.
@@ -441,8 +437,8 @@ In ``mailauth/management/commands/spapi.py``:
   tests ``password``, so an inactive user seems to get a credential row
   (with ``primary_alias`` NULL). The two-argument variant filters correctly.
   Write a failing test in ``test_spapi.py`` first; if confirmed, add the
-  ``is_active`` filter and ``primary_alias IS NULL`` check like the
-  two-argument variant.
+  ``is_active`` filter. Do **not** add a ``primary_alias IS NULL`` check:
+  a row without delivery mailbox is valid (see above).
 
 7. Permissions for sub-users
 ----------------------------
@@ -589,9 +585,9 @@ is transactional, so a failure leaves the database exactly as before):
        use a non-staff user;
      - f: assign a user or mailing list, set "Block email", or delete.
 
-   - Print a summary of reserved aliases created and users linked, marking
-     linked users that hold app permissions (after linking, a sub-user with
-     the required mail permission opens the **owner's** mailbox, §6).
+   - Print a summary of reserved aliases created and users linked, naming
+     for each linked user whose mailbox its mail credentials will open
+     after the migration (the owner's, §6; none for reserved aliases).
 3. ``AddConstraint`` ``emailalias_user_list_or_reserved``.
 
 Reverse: remove the constraint, clear ``namespace_alias``, delete the
@@ -611,7 +607,7 @@ new code runs against the old schema. So find blocking rows first:
   notes.
 
 After the migration, ``manage.py namespaces check`` (no flag) reports drift
-(rows violating rules 1–3 or 9 that bulk updates or raw SQL created) and
+(rows violating rules 1–3 that bulk updates or raw SQL created) and
 exits non-zero if it finds any. There is no ``fix`` command: every
 remediation is an ordinary admin edit.
 
@@ -638,17 +634,17 @@ remediation is an ordinary admin edit.
    ``namespace_alias``.
 5. Auth: sub-user password login works; fails when sub-user or owner is
    inactive; same for the sub-user's service users and ``checkpassword``.
-   **Rule 9:** a dashext alias owned by a main user (created bypassing
-   validation, e.g. via ``QuerySet.update``) or an owner alias cannot log
-   in via the login form,
-   ``checkpassword``, ``UserLoginAPIView`` or ``resolve_user``, with the
-   same error as a wrong password; the same user still logs in with a base
-   alias.
+   An owner alias logs in as the owner (login form, ``checkpassword``,
+   ``resolve_user``); an alias moved to another user by
+   ``QuerySet.update`` logs in as that user.
 6. spapi: ``get_credentials`` for a sub-user and for its service user
-   returns the owner's delivery mailbox; both variants; inactive owner →
-   no row; dashext alias of a main user → no row (both variants);
-   permission variant uses the sub-user's permissions; ``iterate_users``
-   excludes sub-users; mail routing tests unchanged.
+   returns the owner's delivery mailbox from **both** variants (the
+   two-argument one only with the sub-user's permission); inactive owner or
+   sub-user → no row from either variant; an owner alias returns the
+   owner's row; a user without delivery mailbox and a sub-user of a
+   reserved alias get a row with ``primary_alias`` ``NULL`` from both
+   variants; ``iterate_users`` excludes sub-users; mail routing tests
+   unchanged.
 7. Self-service: owner creates/edits/deletes sub-users only in own
    namespace; cannot create one under someone else's base alias (404/400);
    permission grants limited to owner's set (forged POST rejected);
@@ -676,13 +672,13 @@ remediation is an ordinary admin edit.
    (no column, no constraint, no reserved alias). After a successful
    migration, every pre-existing login (form, ``checkpassword``, both
    spapi variants) behaves as before, except linked sub-users in the
-   spapi variants (rule 8), and ``authserver_resolve_alias`` returns the
+   spapi variants (owner's mailbox, or ``NULL`` for reserved aliases, §6),
+   and ``authserver_resolve_alias`` returns the
    same result for every fixture address as before. Reverse migration
    restores the original rows.
 10. Reserved aliases: self-service cannot create them; mail to them and
     their namespace is rejected; their sub-users log in to the web/OIDC
-    and Docker registry but get no spapi row; one-argument
-    ``get_credentials`` never returns a row for any sub-user.
+    and Docker registry and get spapi rows with ``primary_alias`` ``NULL``.
 
 
 Phasing
@@ -690,7 +686,7 @@ Phasing
 
 1. **Phase 1:** ``namespaces.py``, ``namespace_alias`` field + migration,
    ``namespaces check``, validation for new/changed rows, auth-path owner
-   checks and the rule-9 dashext login guard, spapi changes (+ the
+   checks, spapi changes (+ the
    separate ``is_active`` fix if confirmed), admin changes, reserved
    aliases, owner aliases, the migration with ``--pre-upgrade`` check,
    tests. Deploy order as in §10.
