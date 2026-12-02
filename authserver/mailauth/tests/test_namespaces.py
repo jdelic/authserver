@@ -421,32 +421,25 @@ class AuthenticationTests(NamespaceFixtureMixin, TestCase):
         self.assertEqual(302, response.status_code)
         self.assertIn(reverse("authserver-login"), response["Location"])
 
-    def test_owner_alias_is_not_a_login(self) -> None:
-        self.assertIsNone(authenticate(username="jonas-shop@example.com", password="secret"))
-        self.assertEqual(401, self.checkpassword("jonas-shop@example.com", "secret"))
-        self.assertEqual(401, self.checkpassword("jonas-shop@example.com", None))
-        with self.assertRaises(models.UnresolvableUserException):
-            models.MNUser.objects.resolve_user("jonas-shop@example.com")
+    def test_owner_alias_logs_in_as_owner(self) -> None:
+        # like every alias of a user, an owner alias is a login name of that user
+        self.assertEqual(self.owner, authenticate(username="jonas-shop@example.com", password="secret"))
+        self.assertEqual(200, self.checkpassword("jonas-shop@example.com", "secret"))
+        self.assertEqual(200, self.checkpassword("jonas-shop@example.com", None))
+        self.assertEqual(self.owner, models.MNUser.objects.resolve_user("jonas-shop@example.com"))
+        self.assertIsNone(authenticate(username="jonas-shop@example.com", password="subsecret"))
         self.assertEqual(self.owner, authenticate(username="jonas@example.com", password="secret"))
         self.assertEqual(self.owner, authenticate(username="info@example.com", password="secret"))
 
-    def test_dashext_alias_of_main_user_created_by_bulk_update_is_not_a_login(self) -> None:
+    def test_alias_logs_in_as_the_user_it_belongs_to(self) -> None:
+        # rows created by bulk updates that break the namespace rules still log in as the user they belong to
         models.EmailAlias.objects.filter(pk=self.shop.pk).update(user=self.bob)
+        self.bob.set_password("bobsecret")
+        self.bob.save()
+        self.assertEqual(self.bob, authenticate(username="jonas-shop@example.com", password="bobsecret"))
         self.assertIsNone(authenticate(username="jonas-shop@example.com", password="secret"))
-        self.assertEqual(401, self.checkpassword("jonas-shop@example.com", "secret"))
-        self.assertEqual(self.bob, authenticate(username="bob@example.com", password="secret"))
-
-    def test_rejected_dashext_login_looks_like_a_wrong_password(self) -> None:
-        wrong_password = self.login_form("jonas@example.com", "wrong")
-        owner_alias = self.login_form("jonas-shop@example.com", "secret")
-        self.assertEqual(200, owner_alias.status_code)
-        self.assertNotIn(SESSION_KEY, self.client.session)
-        self.assertEqual(wrong_password.context["form"].errors, owner_alias.context["form"].errors)
-
-    def test_subuser_cannot_log_in_with_other_aliases(self) -> None:
-        # a sub-user's base alias created by a bulk update is no login either
         models.EmailAlias.objects.filter(pk=cast(int, self.sub.delivery_mailbox_id)).update(mailprefix="subbase")
-        self.assertIsNone(authenticate(username="subbase@example.com", password="subsecret"))
+        self.assertEqual(self.sub, authenticate(username="subbase@example.com", password="subsecret"))
 
     def test_mailing_list_and_reserved_aliases_are_no_logins(self) -> None:
         mlist = models.MailingList.objects.create(name="list", addresses=["a@example.org"])
@@ -609,20 +602,22 @@ class SPAPITests(NamespaceFixtureMixin, TestCase):
             cursor.execute("SELECT * FROM authserver_iterate_users()")
             return sorted(r[0] for r in cursor.fetchall())
 
-    def test_subuser_gets_owner_mailbox_only_with_permission(self) -> None:
+    def test_subuser_gets_owner_mailbox(self) -> None:
+        # the one-argument variant performs no permission check
+        self.assertEqual(("jonas-failsafe@example.com", self.sub.__dict__["password"], "jonas@example.com"),
+                         self.credentials("jonas-failsafe@example.com"))
+        self.assertEqual(("svc-failsafe", self.service_user.__dict__["password"], "jonas@example.com"),
+                         self.credentials("svc-failsafe"))
+
+        # the two-argument variant returns the same rows if the sub-user has the permission
         self.owner.app_permissions.add(self.imap)
         self.assertIsNone(self.credentials("jonas-failsafe@example.com", "mail.imap"))
         self.assertIsNone(self.credentials("svc-failsafe", "mail.imap"))
-
         self.sub.app_permissions.add(self.imap)
-        row = self.credentials("jonas-failsafe@example.com", "mail.imap")
-        self.assertEqual(("jonas-failsafe@example.com", self.sub.__dict__["password"], "jonas@example.com"), row)
-        row = self.credentials("svc-failsafe", "mail.imap")
-        self.assertEqual(("svc-failsafe", self.service_user.__dict__["password"], "jonas@example.com"), row)
+        self.assertEqual(self.credentials("jonas-failsafe@example.com"),
+                         self.credentials("jonas-failsafe@example.com", "mail.imap"))
+        self.assertEqual(self.credentials("svc-failsafe"), self.credentials("svc-failsafe", "mail.imap"))
 
-        # the one-argument variant performs no permission check and never returns sub-users
-        self.assertIsNone(self.credentials("jonas-failsafe@example.com"))
-        self.assertIsNone(self.credentials("svc-failsafe"))
         # main users are unchanged
         self.assertEqual("jonas@example.com", cast(Tuple[str, str, str], self.credentials("jonas@example.com"))[2])
         self.assertEqual("jonas@example.com",
@@ -644,35 +639,51 @@ class SPAPITests(NamespaceFixtureMixin, TestCase):
         self.sub.app_permissions.add(self.imap)
         self.owner.is_active = False
         self.owner.save()
-        self.assertIsNone(self.credentials("jonas-failsafe@example.com", "mail.imap"))
-        self.assertIsNone(self.credentials("svc-failsafe", "mail.imap"))
+        for permission in [None, "mail.imap"]:
+            self.assertIsNone(self.credentials("jonas-failsafe@example.com", permission))
+            self.assertIsNone(self.credentials("svc-failsafe", permission))
         self.owner.is_active = True
         self.owner.save()
         self.sub.is_active = False
         self.sub.save()
-        self.assertIsNone(self.credentials("jonas-failsafe@example.com", "mail.imap"))
-        self.assertIsNone(self.credentials("svc-failsafe", "mail.imap"))
+        for permission in [None, "mail.imap"]:
+            self.assertIsNone(self.credentials("jonas-failsafe@example.com", permission))
+            self.assertIsNone(self.credentials("svc-failsafe", permission))
 
-    def test_dashext_alias_of_main_user_gets_no_row(self) -> None:
+    def test_owner_alias_gets_a_row_like_every_alias(self) -> None:
         self.owner.app_permissions.add(self.imap)
-        self.assertIsNone(self.credentials("jonas-shop@example.com"))
-        self.assertIsNone(self.credentials("jonas-shop@example.com", "mail.imap"))
+        expected = ("jonas-shop@example.com", self.owner.__dict__["password"], "jonas@example.com")
+        self.assertEqual(expected, self.credentials("jonas-shop@example.com"))
+        self.assertEqual(expected, self.credentials("jonas-shop@example.com", "mail.imap"))
+        # a row moved to another user by a bulk update returns that user's credentials
         models.EmailAlias.objects.filter(pk=self.shop.pk).update(user=self.bob)
         self.bob.app_permissions.add(self.imap)
-        self.assertIsNone(self.credentials("jonas-shop@example.com"))
-        self.assertIsNone(self.credentials("jonas-shop@example.com", "mail.imap"))
-        self.assertIsNotNone(self.credentials("bob@example.com", "mail.imap"))
+        expected = ("jonas-shop@example.com", self.bob.__dict__["password"], "bob@example.com")
+        self.assertEqual(expected, self.credentials("jonas-shop@example.com"))
+        self.assertEqual(expected, self.credentials("jonas-shop@example.com", "mail.imap"))
 
-    def test_reserved_namespace_subusers_get_no_row(self) -> None:
+    def test_reserved_namespace_subusers_get_a_row_without_mailbox(self) -> None:
         reserved = self.make_reserved("ci")
         ci_sub = self.make_subuser(reserved, "reg-1")
-        ci_sub.app_permissions.add(self.imap)
         svc = models.MNServiceUser.objects.create(user=ci_sub, username="svc-ci")
         svc.set_password("x")
         svc.save()
-        for login in ["ci-reg-1@example.com", "svc-ci"]:
-            self.assertIsNone(self.credentials(login))
+        ci_sub.refresh_from_db()
+        svc.refresh_from_db()
+        for login, password in [("ci-reg-1@example.com", ci_sub.__dict__["password"]),
+                                ("svc-ci", svc.__dict__["password"])]:
+            self.assertEqual((login, password, None), self.credentials(login))
             self.assertIsNone(self.credentials(login, "mail.imap"))
+        ci_sub.app_permissions.add(self.imap)
+        for login in ["ci-reg-1@example.com", "svc-ci"]:
+            self.assertEqual(self.credentials(login), self.credentials(login, "mail.imap"))
+
+    def test_user_without_delivery_mailbox_gets_a_row_without_mailbox(self) -> None:
+        self.bob.app_permissions.add(self.imap)
+        models.MNUser.objects.filter(pk=self.bob.pk).update(delivery_mailbox=None)
+        expected = ("bob@example.com", self.bob.__dict__["password"], None)
+        self.assertEqual(expected, self.credentials("bob@example.com"))
+        self.assertEqual(expected, self.credentials("bob@example.com", "mail.imap"))
 
     def test_iterate_users_excludes_subusers(self) -> None:
         self.make_subuser(self.make_reserved("ci"), "reg-1")
@@ -727,7 +738,7 @@ class NamespacesCommandTests(NamespaceFixtureMixin, TestCase):
         call_command("emailalias", "create", "jonas-newsub@example.com", "-u", "newsub")
         call_command("user", "set-delivery-mailbox", "newsub", "jonas-newsub@example.com")
         user.refresh_from_db()
-        self.assertTrue(namespaces.is_valid_login_alias(cast(models.EmailAlias, user.delivery_mailbox)))
+        self.assertEqual(user, authenticate(username="jonas-newsub@example.com", password="x"))
 
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             call_command("user", "edit", "newsub", "--unset-namespace")

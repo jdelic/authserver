@@ -7,7 +7,6 @@ from django.core.exceptions import ValidationError
 from django.http import HttpRequest
 from django.utils.translation import gettext_lazy as _
 
-from mailauth import namespaces
 from mailauth.models import Domain, EmailAlias, MNUser, MNServiceUser
 # noinspection PyUnresolvedReferences
 from passlib.hash import sha256_crypt
@@ -129,9 +128,6 @@ class MNUserAuthenticationBackend(object):
 
         user = None  # type: Optional[MNUser]
         tocheck_password = None  # type: Optional[str]
-        # Rule 9 of the namespaces model: dashext addresses are only login names of sub-users. A login that
-        # breaks it fails exactly like a wrong password (we still run the password hasher).
-        valid_login_name = True
         if "@" not in username or username.count("@") > 1:
             try:
                 service_user = MNServiceUser.objects.select_related("user").get(username=username)
@@ -174,14 +170,9 @@ class MNUserAuthenticationBackend(object):
 
             user = alias.user
             tocheck_password = user.password
-            valid_login_name = namespaces.is_valid_login_alias(alias)
 
         if user is None or tocheck_password is None or not hashers.check_password(password, tocheck_password):
             _log.debug("Incorrect password for %s", username)
-            return None
-
-        if not valid_login_name:
-            _log.debug("%s is not a valid login name (dashext address that is not a sub-user's address)", username)
             return None
 
         if not user.is_login_allowed:

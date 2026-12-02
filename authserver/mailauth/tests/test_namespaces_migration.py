@@ -103,7 +103,8 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
         code, out, err = self.run_pre_upgrade_check()
         self.assertEqual(0, code, err)
         self.assertIn("Create reserved alias ci@example.com", out)
-        self.assertIn("Link sub-user jonas-failsafe@example.com (user jonas-failsafe, holds app permissions", out)
+        self.assertIn("Link sub-user jonas-failsafe@example.com (user jonas-failsafe) to namespace jonas@example.com "
+                      "(its mail credentials will open the mailbox of jonas)", out)
 
         migration_out = StringIO()
         with redirect_stdout(migration_out):
@@ -130,16 +131,19 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
         for login, user in [("jonas@example.com", jonas), ("ci-reg-1@example.com", ci1),
                             ("nomad-deploy@example.com", nomad), ("jonas-failsafe@example.com", failsafe)]:
             self.assertEqual(user.pk, getattr(authenticate(username=login, password="secret"), "pk", None))
-        self.assertIsNone(authenticate(username="jonas-shop@example.com", password="secret"))
+        self.assertEqual(jonas.pk, getattr(authenticate(username="jonas-shop@example.com", password="secret"), "pk",
+                                           None))
 
         with connection.cursor() as cursor:
             cursor.execute("SELECT * FROM authserver_get_credentials(%s)", ["jonas@example.com"])
             self.assertEqual("jonas@example.com", cursor.fetchone()[2])
             cursor.execute("SELECT * FROM authserver_get_credentials(%s, %s)", ["jonas@example.com", "mail.imap"])
             self.assertEqual("jonas@example.com", cursor.fetchone()[2])
-            # linked sub-users only get the owner's mailbox through the permission-checked variant
+            # linked sub-users get the owner's mailbox, sub-users of reserved aliases no mailbox
             cursor.execute("SELECT * FROM authserver_get_credentials(%s)", ["jonas-failsafe@example.com"])
-            self.assertIsNone(cursor.fetchone())
+            self.assertEqual("jonas@example.com", cursor.fetchone()[2])
+            cursor.execute("SELECT * FROM authserver_get_credentials(%s)", ["ci-reg-1@example.com"])
+            self.assertIsNone(cursor.fetchone()[2])
             cursor.execute("SELECT * FROM authserver_get_credentials(%s, %s)",
                            ["jonas-failsafe@example.com", "mail.imap"])
             self.assertEqual("jonas@example.com", cursor.fetchone()[2])

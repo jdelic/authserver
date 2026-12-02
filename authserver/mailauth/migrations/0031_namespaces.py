@@ -217,30 +217,27 @@ def format_blocking(blocking: List[BlockingRow]) -> str:
     return "\n".join(lines)
 
 
-def format_plan(plan: NamespacePlan, users: List[UserRow], users_with_permissions: List[Any]) -> str:
+def format_plan(plan: NamespacePlan, users: List[UserRow]) -> str:
     users_by_id = {u.uuid: u for u in users}
-    perms = set(users_with_permissions)
     lines = []
 
     def describe(alias: AliasRow) -> str:
-        user = users_by_id[alias.user_id]
-        return "%s (user %s%s)" % (
-            _address(alias), user.identifier,
-            ", holds app permissions: check its mail permissions, sub-users with mail permissions open their "
-            "owner's mailbox" if user.uuid in perms else "")
+        return "%s (user %s)" % (_address(alias), users_by_id[alias.user_id].identifier)
 
     for rb in plan.reserved_bases:
-        lines.append("Create reserved alias %s@%s and link sub-users:" % (rb.mailprefix, rb.domain_name))
+        lines.append("Create reserved alias %s@%s and link sub-users (their mail credentials will have no "
+                     "mailbox):" % (rb.mailprefix, rb.domain_name))
         for member in rb.members:
             lines.append("  - %s" % describe(member))
     for alias, base in plan.links:
-        lines.append("Link sub-user %s to namespace %s" % (describe(alias), _address(base)))
+        lines.append("Link sub-user %s to namespace %s (its mail credentials will open the mailbox of %s)" % (
+            describe(alias), _address(base), users_by_id[base.user_id].identifier))
     for alias in plan.reserved_kept:
         lines.append("Keep %s as a reserved alias" % _address(alias))
     return "\n".join(lines)
 
 
-def _rows(apps: Any) -> Tuple[List[AliasRow], List[UserRow], List[Any]]:
+def _rows(apps: Any) -> Tuple[List[AliasRow], List[UserRow]]:
     EmailAlias = apps.get_model("mailauth", "EmailAlias")
     MNUser = apps.get_model("mailauth", "MNUser")
     aliases = [
@@ -253,18 +250,14 @@ def _rows(apps: Any) -> Tuple[List[AliasRow], List[UserRow], List[Any]]:
         UserRow(u["uuid"], u["identifier"], u["is_staff"], u["is_superuser"], u["delivery_mailbox_id"])
         for u in MNUser.objects.values("uuid", "identifier", "is_staff", "is_superuser", "delivery_mailbox_id")
     ]
-    users_with_permissions = list(
-        MNUser.objects.filter(models.Q(app_permissions__isnull=False) | models.Q(app_groups__isnull=False))
-        .values_list("uuid", flat=True).distinct()
-    )
-    return aliases, users, users_with_permissions
+    return aliases, users
 
 
 def forwards(apps: Any, schema_editor: Any) -> None:
     EmailAlias = apps.get_model("mailauth", "EmailAlias")
     MNUser = apps.get_model("mailauth", "MNUser")
 
-    aliases, users, users_with_permissions = _rows(apps)
+    aliases, users = _rows(apps)
     plan = analyze(aliases, users)
     if plan.blocking:
         raise RuntimeError(format_blocking(plan.blocking))
@@ -277,7 +270,7 @@ def forwards(apps: Any, schema_editor: Any) -> None:
     for alias, base_row in plan.links:
         MNUser.objects.filter(uuid=alias.user_id).update(namespace_alias_id=base_row.id)
 
-    summary = format_plan(plan, users, users_with_permissions)
+    summary = format_plan(plan, users)
     if summary:
         sys.stdout.write("\n" + summary + "\n")
 

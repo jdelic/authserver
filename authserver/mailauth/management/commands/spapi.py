@@ -141,34 +141,25 @@ class Command(BaseCommand):
             END;
             $$ LANGUAGE plpgsql SECURITY DEFINER;
         """)
-        # Credential lookups for Dovecot/OpenSMTPD. A login (service user name or email alias) resolves to
-        # "user". Sub-users ("user".namespace_alias_id set) are mail delegates of their namespace owner: their
-        # credentials open the owner's mailbox ("owner"); for main users "owner" is the user itself. Sub-users
-        # of reserved aliases have no owner and no mailbox and never get a row. Sub-users only get a row from
-        # the permission-checked variant.
+        # Credential lookups for Dovecot/OpenSMTPD. A login (service user name or email alias) resolves to the
+        # MNUser it belongs to ("user"); both variants return a row for every active user with a password, the
+        # two-argument variant additionally checks the user's permission. primary_alias is the delivery mailbox
+        # the login maps to and may be NULL: for main users it's their own delivery mailbox, sub-users
+        # ("user".namespace_alias_id set) map to their namespace owner's delivery mailbox ("owner"). Sub-users of
+        # reserved aliases have no owner, so their primary_alias is NULL. Whether a row without primary_alias
+        # is usable is up to the caller.
         credential_joins = """
                         LEFT JOIN mailauth_emailalias AS "ns" ON "ns".id="user".namespace_alias_id
-                        JOIN mailauth_mnuser AS "owner" ON "owner".uuid=COALESCE("ns".user_id, "user".uuid)
-                        JOIN mailauth_emailalias AS "primary_alias" ON "primary_alias".id="owner".delivery_mailbox_id
-                        JOIN mailauth_domain AS "primary_domain" ON "primary_domain".id="primary_alias".domain_id
+                        LEFT JOIN mailauth_mnuser AS "owner" ON "owner".uuid=(
+                            CASE WHEN "user".namespace_alias_id IS NULL THEN "user".uuid ELSE "ns".user_id END)
+                        LEFT JOIN mailauth_emailalias AS "primary_alias"
+                            ON "primary_alias".id="owner".delivery_mailbox_id
+                        LEFT JOIN mailauth_domain AS "primary_domain" ON "primary_domain".id="primary_alias".domain_id
         """
+        # MNUser.is_login_allowed: the user and its namespace owner (if any) must be active
         credential_conditions = """
                         "user".is_active=TRUE AND
-                        "owner".is_active=TRUE AND
-                        ("user".namespace_alias_id IS NULL OR "ns".user_id IS NOT NULL)
-        """
-        # Rule 9: main users log in with base aliases only, sub-users only with their delivery mailbox, which
-        # is a dashext alias in the namespace of their namespace alias.
-        login_alias_conditions = """
-                        position('+' in "alias".mailprefix) = 0 AND
-                        CASE WHEN "user".namespace_alias_id IS NULL THEN
-                            position('-' in "alias".mailprefix) = 0
-                        ELSE
-                            position('-' in "alias".mailprefix) > 0 AND
-                            "user".delivery_mailbox_id="alias".id AND
-                            "ns".domain_id="alias".domain_id AND
-                            "ns".mailprefix=split_part("alias".mailprefix, '-', 1)
-                        END
+                        ("owner".uuid IS NULL OR "owner".is_active=TRUE)
         """
         cur.execute("""
             DROP FUNCTION IF EXISTS authserver_get_credentials(varchar);
@@ -231,8 +222,6 @@ class Command(BaseCommand):
                 password varchar;
                 primary_alias varchar;
             BEGIN
-                -- this variant doesn't check permissions, so it never returns credentials of sub-users or
-                -- their service users
                 IF position('@' in email) = 0 THEN
                     SELECT "service_user".password,
                            "primary_alias".mailprefix || '@' || "primary_domain".name
@@ -243,10 +232,9 @@ class Command(BaseCommand):
                         {joins}
                     WHERE
                         "service_user".username=email AND
-                        "user".namespace_alias_id IS NULL AND
                         {conditions};
 
-                    IF password IS NULL OR password = '' OR primary_alias IS NULL THEN
+                    IF password IS NULL OR password = '' THEN
                         RETURN;
                     ELSE
                         RETURN QUERY SELECT email, password, primary_alias;
@@ -267,11 +255,9 @@ class Command(BaseCommand):
                 WHERE
                     "alias".mailprefix=user_mailprefix AND
                     "domain".name=user_domain AND
-                    "user".namespace_alias_id IS NULL AND
-                    {login_alias} AND
                     {conditions};
 
-                IF password IS NULL OR password = '' OR primary_alias IS NULL THEN
+                IF password IS NULL OR password = '' THEN
                     RETURN;
                 ELSE
                     RETURN QUERY SELECT email, password, primary_alias;
@@ -288,8 +274,8 @@ class Command(BaseCommand):
                 password varchar;
                 primary_alias varchar;
             BEGIN
-                -- for sub-users (and their service users) primary_alias is the namespace owner's delivery
-                -- mailbox and the permission check uses the sub-user's effective permissions
+                -- the permission check uses the user's effective permissions (for sub-users intersected with
+                -- their namespace owner's)
                 IF position('@' in email) = 0 THEN
                     SELECT "service_user".password,
                            "primary_alias".mailprefix || '@' || "primary_domain".name,
@@ -303,7 +289,7 @@ class Command(BaseCommand):
                         "service_user".username=email AND
                         {conditions};
 
-                    IF password IS NULL OR password = '' OR primary_alias IS NULL OR
+                    IF password IS NULL OR password = '' OR
                             authserver_check_user_permission(user_id, required_permission) IS NOT TRUE THEN
                         RETURN;
                     ELSE
@@ -326,10 +312,9 @@ class Command(BaseCommand):
                 WHERE
                     "alias".mailprefix=user_mailprefix AND
                     "domain".name=user_domain AND
-                    {login_alias} AND
                     {conditions};
 
-                IF password IS NULL OR password = '' OR primary_alias IS NULL OR
+                IF password IS NULL OR password = '' OR
                         authserver_check_user_permission(user_id, required_permission) IS NOT TRUE THEN
                     RETURN;
                 ELSE
@@ -338,7 +323,7 @@ class Command(BaseCommand):
                 END IF;
             END;
             $$ LANGUAGE plpgsql SECURITY DEFINER;
-        """.format(joins=credential_joins, conditions=credential_conditions, login_alias=login_alias_conditions))
+        """.format(joins=credential_joins, conditions=credential_conditions))
         cur.execute("""
             DROP FUNCTION IF EXISTS authserver_check_domain(varchar);
             CREATE OR REPLACE FUNCTION authserver_check_domain(domain varchar) RETURNS varchar AS $$

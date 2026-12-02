@@ -6,7 +6,6 @@ from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandParser
 from django.db import connection
 
-from mailauth import namespaces
 
 
 # the namespaces migration's analysis, so the pre-upgrade check and the migration always agree
@@ -46,14 +45,9 @@ class Command(BaseCommand):
                 SELECT uuid, identifier, is_staff, is_superuser, delivery_mailbox_id FROM mailauth_mnuser
             """)
             users = [_namespace_migration.UserRow(*row) for row in cur.fetchall()]
-            cur.execute("""
-                SELECT mnuser_id FROM mailauth_mnuser_app_permissions
-                UNION SELECT mnuser_id FROM mailauth_mnuser_app_groups
-            """)
-            users_with_permissions = [row[0] for row in cur.fetchall()]
 
         plan = _namespace_migration.analyze(aliases, users)
-        summary = _namespace_migration.format_plan(plan, users, users_with_permissions)
+        summary = _namespace_migration.format_plan(plan, users)
         if summary:
             self.stdout.write("The namespaces migration will:\n%s\n" % summary)
         else:
@@ -80,13 +74,6 @@ class Command(BaseCommand):
                 alias.clean()
             except ValidationError as exc:
                 collect("alias %s" % alias.address, exc)
-
-            # rule 9 as checked at login time
-            if alias.user is not None and namespaces.is_dashext_prefix(alias.mailprefix) and \
-                    alias.user.is_subuser and not namespaces.is_valid_login_alias(alias):
-                problems.append(("alias %s" % alias.address,
-                                 "sub-user %s can't log in with it (it must be the sub-user's delivery mailbox in "
-                                 "its namespace)" % alias.user.identifier))
 
         for user in MNUser.objects.select_related("delivery_mailbox__domain", "namespace_alias__domain",
                                                   "namespace_alias__user").order_by("identifier"):

@@ -309,7 +309,7 @@
         <div class="grid gap-6 xl:grid-cols-2">
             <article class="panel">
                 <h2 class="text-xl font-semibold text-slate-950">Create Login</h2>
-                <p class="mt-2 text-sm leading-6 text-slate-600">A login is a separate account inside the namespace of one of your aliases, for example <strong>yourname-failsafe@</strong> for <strong>yourname@</strong>. It has its own password and you choose which of your permissions it gets. Mail to its address is delivered to you, so you can always take it over. With mail permissions, it can open your mailbox.</p>
+                <p class="mt-2 text-sm leading-6 text-slate-600">A login is a separate account inside the namespace of one of your aliases, for example <strong>yourname-failsafe@</strong> for <strong>yourname@</strong>. It has its own password and you choose which of your permissions it gets. Mail to its address is delivered to you, so you can always take it over. Its password also opens your mailbox in mail clients (depending on the mail server, only if the login has mail permissions).</p>
                 {% if namespaces %}
                     <form method="post" action="{% url 'selfservice-subuser-create' %}" class="mt-6 space-y-5">
                         {% csrf_token %}

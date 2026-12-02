@@ -325,8 +325,8 @@ class EmailAliasAdmin(admin.ModelAdmin):
         if obj.is_reserved:
             html = format_html(
                 "{}<p><strong>Assigning a user to this reserved alias makes that user the owner of these "
-                "sub-users,</strong> including access to the owner's mailbox for sub-users with mail "
-                "permissions.</p>", html)
+                "sub-users,</strong> including access to the owner's mailbox: their mail credentials "
+                "open the owner's mailbox.</p>", html)
         return html
 
     def get_search_results(self, request: HttpRequest, queryset: models.QuerySet[EmailAlias],

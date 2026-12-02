@@ -114,15 +114,24 @@ class SPAPIServiceUserTests(TestCase):
                     row = cursor.fetchone()
                 self.assertIsNone(row)
 
-    def test_get_credentials_rejects_users_without_delivery_mailbox(self) -> None:
+    def test_get_credentials_returns_users_without_delivery_mailbox(self) -> None:
+        # whether a row without a mailbox is usable is up to the caller
+        permission = models.MNApplicationPermission.objects.create(name="IMAP Access", permission_name="mail.imap")
+        self.user.app_permissions.add(permission)  # type: ignore
         self.user.delivery_mailbox = None
         self.user.save()
         call_command("spapi", "install")
 
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT username, password, primary_alias FROM authserver_get_credentials(%s)",
-                ["alice@example.com"],
-            )
-            row = cursor.fetchone()
-        self.assertIsNone(row)
+        for args in [["alice@example.com"], ["alice@example.com", "mail.imap"], ["svc-alice"],
+                     ["svc-alice", "mail.imap"]]:
+            with self.subTest(args=args):
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT username, password, primary_alias FROM authserver_get_credentials(%s)" % (
+                            ", ".join(["%s"] * len(args))),
+                        args,
+                    )
+                    row = cursor.fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(args[0], row[0])
+                self.assertIsNone(row[2])

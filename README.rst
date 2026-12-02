@@ -167,15 +167,28 @@ OpenSMTPD to validate user accounts.
 N   Function Name                        Description
 ==  ===================================  =====================================
 1   ``authserver_get_credentials(        Gets a username password pair for the
-    varchar)``                           provided email address together with
-                                         the primary delivery email address.
-                                         (Users can log in with every email
-                                         alias and their account password.)
+    varchar)``                           provided email address or service
+                                         user name together with the primary
+                                         delivery email address. (Users can log
+                                         in with every email alias and their
+                                         account password.) Returns a row for
+                                         every active ``MNUser`` with a
+                                         password; the primary delivery
+                                         address is ``NULL`` if there is none.
+                                         Sub-users (and their service users)
+                                         get their namespace owner's delivery
+                                         address (``NULL`` in reserved
+                                         namespaces) and require the owner to
+                                         be active, too. Deciding whether a row
+                                         without a delivery address is usable
+                                         is up to the caller.
 2   ``authserver_get_credentials(        Like the single-argument variant, but
     varchar, varchar)``                  only returns a row when the owning
                                          ``MNUser`` has the requested
                                          application permission directly or via
-                                         group membership.
+                                         group membership. A sub-user's
+                                         permissions are intersected with its
+                                         namespace owner's.
 3   ``authserver_check_domain(           Checks whether the passed domain is a
     varchar)``                           valid delivery domain.
 4   ``authserver_resolve_alias(varchar,  Resolves email addresses to known

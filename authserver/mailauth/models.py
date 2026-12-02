@@ -23,7 +23,7 @@ from jwcrypto import jwk
 #     - the org owns D domains
 #     - a user account has 1:N email aliases
 #     - 1 email alias belongs to 1 domain
-#     - a user will be able to authenticate to the app using any of his base aliases and his password
+#     - a user will be able to authenticate to the app using any of his aliases and his password
 #     - the user 'identifier' is meaningless for authentication (except for staff)
 #     - the owner of a base alias p@d owns the namespace p-*@d and can create sub-users (separate logins)
 #       in it, see mailauth.namespaces
@@ -246,7 +246,7 @@ class EmailAlias(models.Model):
             return
 
         if base.user_id is not None and base.user_id == user.pk:
-            # an owner alias: a label / block switch in the user's own namespace, never a login
+            # an owner alias: a label / block switch in the user's own namespace (and a login name of the user)
             return
 
         if base.user_id is None:
@@ -378,13 +378,10 @@ class MNUserManager(base_user.BaseUserManager):
         """
         :param username: the username to find (service user name, identifier or email alias)
         :param require_active: if True, only return users that may log in right now
-                               (``MNUser.is_login_allowed``) and only accept email aliases that are valid
-                               login names (``namespaces.is_valid_login_alias``)
+                               (``MNUser.is_login_allowed``)
         :raises UnresolvableUserException: When no user can be found
         :return: The user
         """
-        from mailauth import namespaces
-
         if "@" not in username or username.count("@") > 1:
             query = (Q(user__is_active=True) if require_active else Q()) & Q(username=username)
             try:
@@ -413,9 +410,6 @@ class MNUserManager(base_user.BaseUserManager):
                 raise UnresolvableUserException() from e
 
             if alias.user is None:
-                raise UnresolvableUserException()
-
-            if require_active and not namespaces.is_valid_login_alias(alias):
                 raise UnresolvableUserException()
 
             user = alias.user

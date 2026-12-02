@@ -4,9 +4,9 @@ Dashext namespaces.
 The owner of a *base alias* ``p@d`` (a mail prefix without ``-`` or ``+``) owns the *namespace*
 ``p-*@d``. Mail routing (``authserver_resolve_alias`` in the spapi and the Python forwarder) delivers
 everything in the namespace to the owner of the base alias. Inside their namespace, owners can hold
-*owner aliases* (dashext aliases owned by themselves; labels / block switches, never logins) and create
-*sub-users* (separate ``MNUser`` logins whose ``namespace_alias`` is the base alias and whose only alias
-is their dashext delivery mailbox).
+*owner aliases* (dashext aliases owned by themselves; labels / block switches, and like every alias of a
+user also a login name of that user) and create *sub-users* (separate ``MNUser`` logins whose
+``namespace_alias`` is the base alias and whose only alias is their dashext delivery mailbox).
 
 This module is the single source of truth for prefix parsing and namespace lookups. Migrations must
 not import it (they carry their own copy of the parsing logic).
@@ -130,31 +130,3 @@ def namespace_aliases(base: "EmailAlias") -> "QuerySet[EmailAlias]":
         mailprefix__startswith=base.mailprefix + DASHEXT_SEPARATOR,
     )
 
-
-def is_valid_login_alias(alias: "EmailAlias") -> bool:
-    """
-    Rule 9: Returns True if ``alias`` may be used as a login name.
-
-    * A base alias owned by a main user is a valid login.
-    * A dashext alias is a valid login only if it is the delivery mailbox of a sub-user whose
-      ``namespace_alias`` is the alias's base alias.
-    * Aliases without a user (mailing lists, reserved aliases), aliases with ``+`` and owner aliases are
-      never logins. A sub-user can't log in with any alias other than its delivery mailbox.
-    """
-    user = alias.user
-    if user is None:
-        return False
-
-    base_prefix, ext = split_prefix(alias.mailprefix)
-    if PLUSEXT_SEPARATOR in alias.mailprefix:
-        return False
-
-    if user.namespace_alias_id is None:
-        # main users log in with base aliases only
-        return ext is None
-
-    if ext is None or user.delivery_mailbox_id != alias.pk:
-        return False
-
-    ns = user.namespace_alias
-    return ns is not None and ns.domain_id == alias.domain_id and ns.mailprefix == base_prefix
