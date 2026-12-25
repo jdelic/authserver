@@ -122,6 +122,29 @@ urlpatterns = [
         name='selfservice-email-agent-auth-token-burn',
     ),
 
+    path('logins/create/', selfservice_views.SubUserCreateView.as_view(), name='selfservice-subuser-create'),
+    path('logins/<uuid:user_id>/edit/', selfservice_views.SubUserEditView.as_view(), name='selfservice-subuser-edit'),
+    path(
+        'logins/<uuid:user_id>/password/',
+        selfservice_views.SubUserPasswordResetView.as_view(),
+        name='selfservice-subuser-password',
+    ),
+    path(
+        'logins/<uuid:user_id>/activate/',
+        selfservice_views.SubUserActiveToggleView.as_view(is_active=True),
+        name='selfservice-subuser-activate',
+    ),
+    path(
+        'logins/<uuid:user_id>/deactivate/',
+        selfservice_views.SubUserActiveToggleView.as_view(is_active=False),
+        name='selfservice-subuser-deactivate',
+    ),
+    path(
+        'logins/<uuid:user_id>/delete/',
+        selfservice_views.SubUserDeleteView.as_view(),
+        name='selfservice-subuser-delete',
+    ),
+
     # user authentication api
     re_path(r'^checkpassword/$', mail_views.UserLoginAPIView.as_view(), name='checkpassword'),
     re_path(

@@ -21,6 +21,8 @@ class Command(BaseCommand):
 
     @transaction.atomic
     def _install(self, **options: Any) -> None:
+        # Mail prefixes are matched ignoring case, with UPPER() like Django's __iexact lookups, so the queries use
+        # the index of the emailalias_unique_ignoring_case constraint.
         cur = connection.cursor()  # type: CursorWrapper
         cur.execute("""
             CREATE OR REPLACE FUNCTION authserver_get_alias(in_mailprefix varchar, in_domain_name varchar)
@@ -34,7 +36,7 @@ class Command(BaseCommand):
                         mailauth_domain AS "domain"
                     WHERE
                         "alias".domain_id="domain".id AND
-                        "alias".mailprefix=in_mailprefix AND
+                        UPPER("alias".mailprefix)=UPPER(in_mailprefix) AND
                         "domain".name=in_domain_name;
             END;
             $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
@@ -127,7 +129,7 @@ class Command(BaseCommand):
                         "user".uuid=the_alias.user_id AND
                         "user".is_active=TRUE;
 
-                IF primary_email = email AND resolve_to_virtmail IS TRUE THEN
+                IF UPPER(primary_email) = UPPER(email) AND resolve_to_virtmail IS TRUE THEN
                     RETURN QUERY SELECT 'virtmail'::varchar;  -- primary email aliases are directed to delivery
                     RETURN;
                 ELSE
@@ -142,8 +144,28 @@ class Command(BaseCommand):
             $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
             REVOKE EXECUTE ON FUNCTION authserver_resolve_alias(varchar, boolean) FROM PUBLIC;
         """)
+        # Credential lookups for Dovecot/OpenSMTPD. A login (service user name or email alias) resolves to the
+        # MNUser it belongs to ("user"); both variants return a row for every active user with a password, the
+        # two-argument variant additionally checks the user's permission. primary_alias is the delivery mailbox
+        # the login maps to and may be NULL: for main users it's their own delivery mailbox, sub-users
+        # ("user".namespace_alias_id set) map to their namespace owner's delivery mailbox ("owner"). Sub-users of
+        # reserved aliases have no owner, so their primary_alias is NULL. Whether a row without primary_alias
+        # is usable is up to the caller.
+        credential_joins = """
+                        LEFT JOIN mailauth_emailalias AS "ns" ON "ns".id="user".namespace_alias_id
+                        LEFT JOIN mailauth_mnuser AS "owner" ON "owner".uuid=(
+                            CASE WHEN "user".namespace_alias_id IS NULL THEN "user".uuid ELSE "ns".user_id END)
+                        LEFT JOIN mailauth_emailalias AS "primary_alias"
+                            ON "primary_alias".id="owner".delivery_mailbox_id
+                        LEFT JOIN mailauth_domain AS "primary_domain" ON "primary_domain".id="primary_alias".domain_id
+        """
+        # MNUser.is_login_allowed: the user and its namespace owner (if any) must be active
+        credential_conditions = """
+                        "user".is_active=TRUE AND
+                        ("owner".uuid IS NULL OR "owner".is_active=TRUE)
+        """
         cur.execute("""
-            CREATE OR REPLACE FUNCTION authserver_check_user_permission(in_user_id uuid, in_permission varchar)
+            CREATE OR REPLACE FUNCTION authserver_user_has_own_permission(in_user_id uuid, in_permission varchar)
                 RETURNS boolean AS $$
             BEGIN
                 RETURN EXISTS(
@@ -172,6 +194,26 @@ class Command(BaseCommand):
                 );
             END;
             $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_user_has_own_permission(uuid, varchar) FROM PUBLIC;
+            -- a sub-user's effective permissions are its own permissions intersected with its namespace
+            -- owner's (mirrors MNUser.get_all_app_permissions)
+            CREATE OR REPLACE FUNCTION authserver_check_user_permission(in_user_id uuid, in_permission varchar)
+                RETURNS boolean AS $$
+            DECLARE
+                owner_id uuid;
+            BEGIN
+                SELECT "ns".user_id INTO owner_id
+                    FROM mailauth_mnuser AS "user", mailauth_emailalias AS "ns"
+                    WHERE "user".uuid=in_user_id AND "ns".id="user".namespace_alias_id;
+
+                IF owner_id IS NOT NULL AND
+                        authserver_user_has_own_permission(owner_id, in_permission) IS NOT TRUE THEN
+                    RETURN FALSE;
+                END IF;
+
+                RETURN authserver_user_has_own_permission(in_user_id, in_permission);
+            END;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
             REVOKE EXECUTE ON FUNCTION authserver_check_user_permission(uuid, varchar) FROM PUBLIC;
             CREATE OR REPLACE FUNCTION authserver_get_credentials(email varchar)
                 RETURNS TABLE (username varchar, password varchar, primary_alias varchar) AS $$
@@ -186,16 +228,12 @@ class Command(BaseCommand):
                            "primary_alias".mailprefix || '@' || "primary_domain".name
                         INTO password, primary_alias
                     FROM
-                        mailauth_mnserviceuser AS "service_user",
-                        mailauth_mnuser AS "user",
-                        mailauth_emailalias AS "primary_alias",
-                        mailauth_domain AS "primary_domain"
+                        mailauth_mnserviceuser AS "service_user"
+                        JOIN mailauth_mnuser AS "user" ON "user".uuid="service_user".user_id
+                        {joins}
                     WHERE
                         "service_user".username=email AND
-                        "user".uuid="service_user".user_id AND
-                        "user".delivery_mailbox_id="primary_alias".id AND
-                        "primary_domain".id="primary_alias".domain_id AND
-                        "user".is_active=TRUE;
+                        {conditions};
 
                     IF password IS NULL OR password = '' THEN
                         RETURN;
@@ -207,30 +245,18 @@ class Command(BaseCommand):
 
                 SELECT split_part(email, '@', 1) INTO user_mailprefix;
                 SELECT split_part(email, '@', 2) INTO user_domain;
-                SELECT "user".password INTO password FROM
-                        mailauth_mnuser AS "user",
-                        mailauth_domain AS "domain",
-                        mailauth_emailalias AS "alias"
-                    WHERE
-                        "user".uuid="alias".user_id AND
-                        "domain".name=user_domain AND
-                        "alias".mailprefix=user_mailprefix AND
-                        "alias".domain_id="domain".id;
-
-                SELECT "primary_alias".mailprefix || '@' || "primary_domain".name INTO primary_alias FROM
-                        mailauth_mnuser AS "user",
-                        mailauth_domain AS "domain",
-                        mailauth_domain AS "primary_domain",
-                        mailauth_emailalias AS "alias",
-                        mailauth_emailalias AS "primary_alias"
-                    WHERE
-                        "alias".mailprefix=user_mailprefix AND
-                        "domain".name=user_domain AND
-                        "user".uuid="alias".user_id AND
-                        "alias".domain_id="domain".id AND
-                        "primary_alias".id="user".delivery_mailbox_id AND
-                        "primary_domain".id="primary_alias".domain_id AND
-                        "user".is_active=TRUE;
+                SELECT "user".password,
+                       "primary_alias".mailprefix || '@' || "primary_domain".name
+                    INTO password, primary_alias
+                FROM
+                    mailauth_emailalias AS "alias"
+                    JOIN mailauth_domain AS "domain" ON "domain".id="alias".domain_id
+                    JOIN mailauth_mnuser AS "user" ON "user".uuid="alias".user_id
+                    {joins}
+                WHERE
+                    UPPER("alias".mailprefix)=UPPER(user_mailprefix) AND
+                    "domain".name=user_domain AND
+                    {conditions};
 
                 IF password IS NULL OR password = '' THEN
                     RETURN;
@@ -250,22 +276,20 @@ class Command(BaseCommand):
                 password varchar;
                 primary_alias varchar;
             BEGIN
+                -- the permission check uses the user's effective permissions (for sub-users intersected with
+                -- their namespace owner's)
                 IF position('@' in email) = 0 THEN
                     SELECT "service_user".password,
                            "primary_alias".mailprefix || '@' || "primary_domain".name,
                            "user".uuid
                         INTO password, primary_alias, user_id
                     FROM
-                        mailauth_mnserviceuser AS "service_user",
-                        mailauth_mnuser AS "user",
-                        mailauth_emailalias AS "primary_alias",
-                        mailauth_domain AS "primary_domain"
+                        mailauth_mnserviceuser AS "service_user"
+                        JOIN mailauth_mnuser AS "user" ON "user".uuid="service_user".user_id
+                        {joins}
                     WHERE
                         "service_user".username=email AND
-                        "user".uuid="service_user".user_id AND
-                        "user".delivery_mailbox_id="primary_alias".id AND
-                        "primary_domain".id="primary_alias".domain_id AND
-                        "user".is_active=TRUE;
+                        {conditions};
 
                     IF password IS NULL OR password = '' OR
                             authserver_check_user_permission(user_id, required_permission) IS NOT TRUE THEN
@@ -278,33 +302,21 @@ class Command(BaseCommand):
 
                 SELECT split_part(email, '@', 1) INTO user_mailprefix;
                 SELECT split_part(email, '@', 2) INTO user_domain;
-                SELECT "user".password, "user".uuid INTO password, user_id FROM
-                        mailauth_mnuser AS "user",
-                        mailauth_domain AS "domain",
-                        mailauth_emailalias AS "alias"
-                    WHERE
-                        "user".uuid="alias".user_id AND
-                        "domain".name=user_domain AND
-                        "alias".mailprefix=user_mailprefix AND
-                        "alias".domain_id="domain".id AND
-                        "user".is_active=TRUE;
+                SELECT "user".password,
+                       "user".uuid,
+                       "primary_alias".mailprefix || '@' || "primary_domain".name
+                    INTO password, user_id, primary_alias
+                FROM
+                    mailauth_emailalias AS "alias"
+                    JOIN mailauth_domain AS "domain" ON "domain".id="alias".domain_id
+                    JOIN mailauth_mnuser AS "user" ON "user".uuid="alias".user_id
+                    {joins}
+                WHERE
+                    UPPER("alias".mailprefix)=UPPER(user_mailprefix) AND
+                    "domain".name=user_domain AND
+                    {conditions};
 
-                SELECT "primary_alias".mailprefix || '@' || "primary_domain".name INTO primary_alias FROM
-                        mailauth_mnuser AS "user",
-                        mailauth_domain AS "domain",
-                        mailauth_domain AS "primary_domain",
-                        mailauth_emailalias AS "alias",
-                        mailauth_emailalias AS "primary_alias"
-                    WHERE
-                        "alias".mailprefix=user_mailprefix AND
-                        "domain".name=user_domain AND
-                        "user".uuid="alias".user_id AND
-                        "alias".domain_id="domain".id AND
-                        "primary_alias".id="user".delivery_mailbox_id AND
-                        "primary_domain".id="primary_alias".domain_id AND
-                        "user".is_active=TRUE;
-
-                IF password IS NULL OR password = '' OR primary_alias IS NULL OR
+                IF password IS NULL OR password = '' OR
                         authserver_check_user_permission(user_id, required_permission) IS NOT TRUE THEN
                     RETURN;
                 ELSE
@@ -314,7 +326,7 @@ class Command(BaseCommand):
             END;
             $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
             REVOKE EXECUTE ON FUNCTION authserver_get_credentials(varchar, varchar) FROM PUBLIC;
-        """)
+        """.format(joins=credential_joins, conditions=credential_conditions))
         cur.execute("""
             CREATE OR REPLACE FUNCTION authserver_check_domain(domain varchar) RETURNS varchar AS $$
             DECLARE
@@ -337,7 +349,9 @@ class Command(BaseCommand):
                     WHERE
                         "alias".id="user".delivery_mailbox_id AND
                         "domain".id="alias".domain_id AND
-                        "user".is_active=TRUE;
+                        "user".is_active=TRUE AND
+                        -- sub-users have no mailbox of their own
+                        "user".namespace_alias_id IS NULL;
                 RETURN QUERY SELECT ('@' || "domain".name)::varchar AS userid FROM
                         mailauth_domain AS "domain"
                     WHERE
@@ -450,7 +464,7 @@ class Command(BaseCommand):
         )
         revoke_sp = subparsers.add_parser("revoke", help="Revoke access to the stored procedure API from a database "
                                                          "user")
-        revoke_sp.add_argument("user", nargs="+", action="append", default=[],
+        revoke_sp.add_argument("user", nargs="+",
                                help="The names of the database users to revoke access from")
         check_sp = subparsers.add_parser("check", help="Check whether the spapi is installed or a user as access")
         check_sp_g = check_sp.add_mutually_exclusive_group(required=True)

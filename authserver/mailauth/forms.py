@@ -18,7 +18,7 @@ from django.utils.html import format_html
 from django.utils.safestring import SafeString
 from django_select2.forms import Select2TagWidget
 
-from mailauth.models import MNUser, Domain, MailingList, MNServiceUser, EmailAgentAuthToken
+from mailauth.models import MNUser, Domain, EmailAlias, MailingList, MNServiceUser, EmailAgentAuthToken
 from mailauth.utils import import_rsa_key
 
 
@@ -191,3 +191,22 @@ class EmailAgentAuthTokenCreationForm(forms.ModelForm):
         self.instance = token
         self.raw_token = raw_token
         return token
+
+
+class EmailAliasAdminForm(forms.ModelForm):
+    class Meta:
+        model = EmailAlias
+        fields = forms.models.ALL_FIELDS
+        help_texts = {
+            "user": "Leave both user and mailing list empty to create a reserved alias: it claims a namespace "
+                    "(e.g. ci@ for ci-*@ sub-users) without an owner or a mailbox. Reserved aliases always block "
+                    "email.",
+        }
+
+    def clean(self) -> Dict[str, Any]:
+        cleaned_data = cast(Dict[str, Any], super().clean())
+        if cleaned_data.get("user") is None and cleaned_data.get("forward_to") is None:
+            # reserved aliases always block email
+            cleaned_data["blacklisted"] = True
+            self.instance.blacklisted = True
+        return cleaned_data

@@ -61,4 +61,8 @@ class JWTViewHelperMixin:
         except MNUser.DoesNotExist:
             _log.warning("No such user from valid JWT. %s", jwtstr)
             return None
+
+        if not user.is_login_allowed:
+            _log.warning("Rejected refresh token for deactivated user %s (or deactivated namespace owner)", user.pk)
+            return None
         return user

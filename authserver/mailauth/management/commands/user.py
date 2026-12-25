@@ -45,6 +45,10 @@ class Command(BaseCommand):
         edit_sp.add_argument("--set-password", dest="set_password", default=None)
         edit_sp.add_argument("--set-staff", dest="set_staff", action="store_true", default=False)
         edit_sp.add_argument("--unset-staff", dest="unset_staff", action="store_true", default=False)
+        edit_sp.add_argument("--set-namespace", dest="set_namespace", default=None, metavar="BASE_ALIAS",
+                             help="Make the user a sub-user in the namespace of this base alias (local@domain)")
+        edit_sp.add_argument("--unset-namespace", dest="unset_namespace", action="store_true", default=False,
+                             help="Make the user a main user again")
         edit_sp.add_argument("-y", "--yes", dest="approved", action="store_true", default=False)
 
         activate_sp = subparsers.add_parser("activate", help="Set is_active=True")
@@ -81,6 +85,7 @@ class Command(BaseCommand):
             "delivery_mailbox": delivery,
             "is_active": user.is_active,
             "is_staff": user.is_staff,
+            "namespace": user.namespace_alias.address if user.namespace_alias is not None else None,
         }
 
     def _render(self, users: List[models.MNUser], format: str) -> None:
@@ -139,7 +144,8 @@ class Command(BaseCommand):
             self.stderr.write("You must provide at least one selector.")
             sys.exit(1)
 
-        return list(models.MNUser.objects.filter(query).select_related("delivery_mailbox", "delivery_mailbox__domain"))
+        return list(models.MNUser.objects.filter(query).select_related("delivery_mailbox", "delivery_mailbox__domain",
+                                                                       "namespace_alias__domain"))
 
     def _create(self, identifier: str, fullname: str, password: Optional[str] = None,
                 is_staff: bool = False, **kwargs: Any) -> None:
@@ -162,12 +168,32 @@ class Command(BaseCommand):
             self.stderr.write("You can't pass both --set-staff and --unset-staff")
             sys.exit(1)
 
+        if options.get("set_namespace") is not None and options["unset_namespace"]:
+            self.stderr.write("You can't pass both --set-namespace and --unset-namespace")
+            sys.exit(1)
+
+        namespace_alias = None
+        if options.get("set_namespace") is not None:
+            try:
+                mailprefix, domain_name = parse_alias_address(options["set_namespace"])
+                domain = resolve_domain(domain_name)
+            except ValueError as exc:
+                self.stderr.write(str(exc))
+                sys.exit(1)
+            try:
+                namespace_alias = models.EmailAlias.objects.get(mailprefix__iexact=mailprefix, domain=domain)
+            except models.EmailAlias.DoesNotExist:
+                self.stderr.write("Alias not found: %s" % options["set_namespace"])
+                sys.exit(1)
+
         mutating = any([
             options.get("set_fullname") is not None,
             options.get("set_identifier") is not None,
             options.get("set_password") is not None,
             options["set_staff"],
             options["unset_staff"],
+            options.get("set_namespace") is not None,
+            options["unset_namespace"],
         ])
         if not mutating:
             self.stderr.write("No changes requested.")
@@ -194,6 +220,10 @@ class Command(BaseCommand):
                     user.is_staff = True
                 if options["unset_staff"]:
                     user.is_staff = False
+                if namespace_alias is not None:
+                    user.namespace_alias = namespace_alias
+                if options["unset_namespace"]:
+                    user.namespace_alias = None
 
                 try:
                     user.full_clean()

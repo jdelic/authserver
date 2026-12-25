@@ -1,0 +1,32 @@
+{% extends "registration/base.html" %}
+
+{% block title %}Delete login | {{ company_name }}{% endblock %}
+
+{% block body %}
+    <div class="mx-auto w-full max-w-3xl">
+        <section class="panel">
+            <a href="{% url 'selfservice-dashboard' %}?tab=logins" class="inline-flex items-center gap-2 text-sm font-semibold text-slate-500 transition hover:text-slate-700">← Back to logins</a>
+            <p class="mt-6 text-sm font-semibold uppercase tracking-[0.28em] text-amber-600">Login</p>
+            <h1 class="mt-3 text-3xl font-semibold text-slate-950">Delete login?</h1>
+            <p class="mt-3 text-sm leading-6 text-slate-600">Deleting <strong>{{ subuser.identifier }}</strong> also deletes:</p>
+            <ul class="mt-4 space-y-3 text-sm text-slate-700">
+                {% if subuser.delivery_mailbox %}
+                    <li>its address {{ subuser.delivery_mailbox.address }}</li>
+                {% endif %}
+                {% for service_user in service_users %}
+                    <li>service user {{ service_user.username }}{% if service_user.description %} ({{ service_user.description }}){% endif %}</li>
+                {% endfor %}
+                {% if email_agent_token_count %}
+                    <li>{{ email_agent_token_count }} email agent token{{ email_agent_token_count|pluralize }}</li>
+                {% endif %}
+                <li>all sessions and application tokens of this login</li>
+            </ul>
+
+            <form method="post" class="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                {% csrf_token %}
+                <a href="{% url 'selfservice-dashboard' %}?tab=logins" class="btn btn-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">Delete login</button>
+            </form>
+        </section>
+    </div>
+{% endblock %}
