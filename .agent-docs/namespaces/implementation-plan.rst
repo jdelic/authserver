@@ -430,7 +430,10 @@ In ``mailauth/management/commands/spapi.py``:
 * ``authserver_iterate_users()``: exclude sub-users
   (``"user".namespace_alias_id IS NULL``) — they have no mailbox of their
   own, listing them would create phantom mailboxes.
-* ``authserver_resolve_alias`` and the forwarder: **no change**.
+* ``authserver_resolve_alias`` and the forwarder: **no change** to how
+  addresses are routed.
+* All functions match mail prefixes ignoring upper/lower case, like the web
+  login and the forwarder.
 * **Pre-existing issue to verify (separate commit):** in the one-argument
   ``authserver_get_credentials(email)`` the password query for ``@``
   addresses has no ``"user".is_active=TRUE`` filter and the final check only

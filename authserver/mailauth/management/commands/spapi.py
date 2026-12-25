@@ -20,6 +20,8 @@ class Command(BaseCommand):
     ]
 
     def _install(self, **options: Any) -> None:
+        # Mail prefixes are matched ignoring case, with UPPER() like Django's __iexact lookups, so the queries use
+        # the index of the emailalias_unique_ignoring_case constraint.
         cur = connection.cursor()  # type: CursorWrapper
         cur.execute("""
             DROP FUNCTION IF EXISTS authserver_resolve_alias(varchar, boolean);
@@ -35,7 +37,7 @@ class Command(BaseCommand):
                         mailauth_domain AS "domain"
                     WHERE
                         "alias".domain_id="domain".id AND
-                        "alias".mailprefix=in_mailprefix AND
+                        UPPER("alias".mailprefix)=UPPER(in_mailprefix) AND
                         "domain".name=in_domain_name;
             END;
             $$ LANGUAGE plpgsql SECURITY DEFINER;
@@ -127,7 +129,7 @@ class Command(BaseCommand):
                         "user".uuid=the_alias.user_id AND
                         "user".is_active=TRUE;
 
-                IF primary_email = email AND resolve_to_virtmail IS TRUE THEN
+                IF UPPER(primary_email) = UPPER(email) AND resolve_to_virtmail IS TRUE THEN
                     RETURN QUERY SELECT 'virtmail'::varchar;  -- primary email aliases are directed to delivery
                     RETURN;
                 ELSE
@@ -253,7 +255,7 @@ class Command(BaseCommand):
                     JOIN mailauth_mnuser AS "user" ON "user".uuid="alias".user_id
                     {joins}
                 WHERE
-                    "alias".mailprefix=user_mailprefix AND
+                    UPPER("alias".mailprefix)=UPPER(user_mailprefix) AND
                     "domain".name=user_domain AND
                     {conditions};
 
@@ -310,7 +312,7 @@ class Command(BaseCommand):
                     JOIN mailauth_mnuser AS "user" ON "user".uuid="alias".user_id
                     {joins}
                 WHERE
-                    "alias".mailprefix=user_mailprefix AND
+                    UPPER("alias".mailprefix)=UPPER(user_mailprefix) AND
                     "domain".name=user_domain AND
                     {conditions};
 

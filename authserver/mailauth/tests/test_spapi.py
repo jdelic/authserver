@@ -1,3 +1,5 @@
+from typing import Any, List, Tuple
+
 from django.core.management import call_command
 from django.db import connection
 from django.test import TestCase
@@ -135,3 +137,49 @@ class SPAPIServiceUserTests(TestCase):
                 self.assertIsNotNone(row)
                 self.assertEqual(args[0], row[0])
                 self.assertIsNone(row[2])
+
+
+class SPAPIIgnoresCaseTests(TestCase):
+    def setUp(self) -> None:
+        self.domain = models.Domain.objects.create(name="example.com")
+        self.permission = models.MNApplicationPermission.objects.create(name="IMAP", permission_name="mail.imap")
+        self.make_user("alice", "alice")
+        self.make_user("bob", "Bob")
+        call_command("spapi", "install")
+
+    def make_user(self, identifier: str, mailprefix: str) -> None:
+        user = models.MNUser.objects.create_user(identifier=identifier, fullname=identifier, password="secret")
+        user.delivery_mailbox = models.EmailAlias.objects.create(mailprefix=mailprefix, domain=self.domain, user=user)
+        user.save()
+        user.app_permissions.add(self.permission)  # type: ignore
+
+    def query(self, sql: str, *params: object) -> List[Tuple[Any, ...]]:
+        with connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            return cursor.fetchall()
+
+    def test_get_credentials(self) -> None:
+        for login, mailbox in [("Alice@example.com", "alice@example.com"), ("bob@example.com", "Bob@example.com")]:
+            with self.subTest(login=login):
+                expected = [(login, mailbox)]
+                self.assertEqual(expected, self.query(
+                    "SELECT username, primary_alias FROM authserver_get_credentials(%s)", login))
+                self.assertEqual(expected, self.query(
+                    "SELECT username, primary_alias FROM authserver_get_credentials(%s, %s)", login, "mail.imap"))
+
+    def test_resolve_alias(self) -> None:
+        for address, mailbox in [("Alice@example.com", "alice@example.com"), ("bob@example.com", "Bob@example.com"),
+                                 ("ALICE-shop@example.com", "alice@example.com")]:
+            with self.subTest(address=address):
+                self.assertEqual([(mailbox,)], self.query("SELECT * FROM authserver_resolve_alias(%s)", address))
+
+    def test_primary_address_is_delivered_instead_of_resolving_to_itself(self) -> None:
+        for address in ["Alice@example.com", "bob@example.com", "Bob@example.com"]:
+            with self.subTest(address=address):
+                self.assertEqual([("virtmail",)],
+                                 self.query("SELECT * FROM authserver_resolve_alias(%s, TRUE)", address))
+
+    def test_blocked_alias_stays_blocked(self) -> None:
+        models.EmailAlias.objects.create(mailprefix="Alice-Leaked", domain=self.domain,
+                                         user=models.MNUser.objects.get(identifier="alice"), blacklisted=True)
+        self.assertEqual([], self.query("SELECT * FROM authserver_resolve_alias(%s)", "alice-leaked@example.com"))
