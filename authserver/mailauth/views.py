@@ -3,7 +3,7 @@ import ipaddress
 import json
 import logging
 from datetime import datetime
-from typing import Any, List, NamedTuple, Optional, cast
+from typing import Any, Dict, List, NamedTuple, Optional, cast
 from urllib.parse import parse_qs, urlparse, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -14,6 +14,7 @@ from django.http.request import HttpRequest
 from django.http.response import HttpResponse, HttpResponseBase, JsonResponse
 from django.shortcuts import render
 from django.template.loader import render_to_string
+from django.urls import reverse
 from django.utils.cache import add_never_cache_headers
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -29,6 +30,7 @@ from django_ratelimit.decorators import ratelimit
 from jwcrypto import jwk
 
 from dockerauth.jwtutils import JWTViewHelperMixin
+from mailauth.oauth2_backends import add_iss_parameter
 from mailauth.models import MNApplication, UnresolvableUserException, Domain
 from mailauth.models import EmailAgentAuthToken, MNUser
 from mailauth.permissions import find_missing_permissions
@@ -82,6 +84,11 @@ class ScopeValidationAuthView(AuthorizationView):
         super().__init__(**kwargs)
 
     def redirect(self, redirect_to: str, application: Optional[MNApplication]) -> HttpResponse:
+        """
+        All authorization responses, including errors, are sent to the client through this method.
+        """
+        # RFC 9207 requires `iss` in every one of them. MNOAuthLibCore only sees the ones oauthlib creates.
+        redirect_to = add_iss_parameter(redirect_to, self.request)
         # let the base class validate the redirect URI's scheme against the allowed schemes
         response = super().redirect(redirect_to, application)
         target = response.url
@@ -526,29 +533,48 @@ class WebFingerView(View):
         return response
 
 
-class IssAdvertisingDiscoveryMixin:
+class DiscoveryDocumentMixin:
     """
-    Advertises RFC 9207 support in discovery documents. Upstream only sets
-    ``authorization_response_iss_parameter_supported`` when
-    ``COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS`` is True; authserver pins that
-    gate False and emits the `iss` parameter itself (mailauth.oauth2_backends
-    .MNOAuthLibCore), so the flag must be advertised independently here.
+    Post-processes the discovery documents rendered by django-oauth-toolkit
+    through ``extend_discovery_document()``.
+
+    Every document gets ``authorization_response_iss_parameter_supported``:
+    upstream only advertises it when ``COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS``
+    is True, while authserver keeps that gate off and emits the `iss` parameter
+    from mailauth.oauth2_backends.MNOAuthLibCore instead. Advertising it in
+    every document is only correct because they all name the one issuer we
+    emit, ``https://<host>/o2`` (see the metadata routes in authserver.urls).
     """
+
+    def extend_discovery_document(self, data: Dict[str, Any], request: HttpRequest) -> Dict[str, Any]:
+        data["authorization_response_iss_parameter_supported"] = True
+        return data
 
     def get(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         response = super().get(request, *args, **kwargs)  # type: ignore[misc]
         if response.status_code == 200:
-            data = json.loads(response.content)
-            data["authorization_response_iss_parameter_supported"] = True
+            data = self.extend_discovery_document(json.loads(response.content), request)
             new_response = JsonResponse(data)
             new_response["Access-Control-Allow-Origin"] = "*"
             return new_response
         return response
 
 
-class MNConnectDiscoveryInfoView(IssAdvertisingDiscoveryMixin, oidc_views.ConnectDiscoveryInfoView):
-    pass
+class MNConnectDiscoveryInfoView(DiscoveryDocumentMixin, oidc_views.ConnectDiscoveryInfoView):
+    """
+    OpenID Connect discovery document. Also advertises the Dynamic Client
+    Registration endpoint, which upstream only publishes in the RFC 8414
+    metadata document, so OIDC clients that read openid-configuration find it.
+    """
+
+    def extend_discovery_document(self, data: Dict[str, Any], request: HttpRequest) -> Dict[str, Any]:
+        data = super().extend_discovery_document(data, request)
+        if oauth2_settings.DCR_ENABLED:
+            data["registration_endpoint"] = request.build_absolute_uri(
+                reverse("oauth2_provider:dcr-register")
+            )
+        return data
 
 
-class MNOAuthServerMetadataView(IssAdvertisingDiscoveryMixin, oauth2_views.OAuthServerMetadataView):
+class MNOAuthServerMetadataView(DiscoveryDocumentMixin, oauth2_views.OAuthServerMetadataView):
     pass
