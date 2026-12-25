@@ -1,0 +1,84 @@
+<section data-dashboard-panel="passkeys" role="tabpanel" class="mt-8{% if active_tab != 'passkeys' %} hidden{% endif %}">
+    <article class="panel">
+        <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div>
+                <h2 class="text-xl font-semibold text-slate-950">Passkeys</h2>
+                <p class="mt-2 max-w-3xl text-sm leading-6 text-slate-600">Passkeys are an optional way to sign in. Your password keeps working. A passkey only works on the domain it was created for, and each password manager, device or security key holds one passkey per login. It's a good idea to register more than one, for example a phone and a security key. Security keys need a PIN.</p>
+            </div>
+            {% if passkeys_available %}
+                <button type="button" class="btn btn-primary shrink-0" data-passkey-add{% if passkey_limit_reached %} disabled{% endif %}>Add passkey</button>
+            {% endif %}
+        </div>
+
+        {% if not passkeys_available %}
+            <p class="mt-4 text-sm text-slate-600">You can't add passkeys here, because they are not enabled for this domain.</p>
+        {% elif passkey_limit_reached %}
+            <p class="mt-4 text-sm text-slate-600">You can't add more passkeys for {{ passkey_rp_id }}: the maximum is {{ passkey_limit }}. Remove one or contact an administrator.</p>
+        {% elif passkey_suggest_second %}
+            <p class="mt-4 text-sm text-slate-600">Your only passkey for {{ passkey_rp_id }} isn't synced to other devices. Consider adding a second one in case you lose it.</p>
+        {% endif %}
+        <p class="mt-4 hidden text-sm text-slate-600" data-passkey-unsupported>This browser doesn't support passkeys.</p>
+
+        {% for domain in passkey_domains %}
+            <div class="mt-6 rounded-3xl border border-slate-200 bg-slate-50/70 p-5" data-passkey-domain="{{ domain.rp_id }}">
+                <div class="flex items-center justify-between gap-3">
+                    <h3 class="min-w-0 break-all text-sm font-semibold text-slate-950 sm:text-base">{{ domain.rp_id }}</h3>
+                    <span class="badge badge-neutral">{{ domain.passkeys|length }}</span>
+                </div>
+                <div class="mt-4 space-y-3">
+                    {% for passkey in domain.passkeys %}
+                        <article class="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm" data-passkey-row>
+                            <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                                <div class="min-w-0">
+                                    {% include "selfservice/passkey_details.html" %}
+                                </div>
+                                <div class="flex flex-wrap items-start gap-2">
+                                    {% if passkey.should_be_replaced and domain.rp_id == passkey_rp_id %}
+                                        <button type="button" class="btn btn-secondary btn-sm" data-passkey-replace="{{ passkey.pk }}" data-passkey-name="{{ passkey.name }}">Replace</button>
+                                    {% endif %}
+                                    <details>
+                                        <summary class="btn btn-secondary btn-sm cursor-pointer">Rename</summary>
+                                        <form method="post" action="{% url 'passkey-rename' passkey.pk %}" class="mt-3 flex items-center gap-2">
+                                            {% csrf_token %}
+                                            <input type="text" name="name" value="{{ passkey.name }}" maxlength="100" required aria-label="New name" class="form-control" />
+                                            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                                        </form>
+                                    </details>
+                                    <form method="post" action="{% url 'passkey-delete' passkey.pk %}" data-confirm="Delete passkey {{ passkey.name }}? You can't sign in with it anymore.">
+                                        {% csrf_token %}
+                                        <button type="submit" class="btn btn-danger-soft btn-sm">Delete</button>
+                                    </form>
+                                </div>
+                            </div>
+                        </article>
+                    {% empty %}
+                        <p class="text-sm text-slate-500">No passkeys for this domain yet.</p>
+                    {% endfor %}
+                </div>
+            </div>
+        {% endfor %}
+    </article>
+
+    {% if passkeys_available %}
+        <dialog class="m-auto w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-sm" aria-labelledby="passkey-dialog-title" data-passkey-dialog data-options-url="{% url 'passkey-register-options' %}" data-verify-url="{% url 'passkey-register-verify' %}" data-csrf-token="{{ csrf_token }}">
+            <form class="space-y-5">
+                <h2 id="passkey-dialog-title" class="text-xl font-semibold text-slate-950" data-passkey-dialog-title>Add passkey</h2>
+                <p class="hidden text-sm leading-6 text-slate-600" data-passkey-replace-note>The old passkey is deleted once the new one works. Your passkey provider chooses the signature type, so the new one can be of the same type.</p>
+                <input type="text" name="username" value="{{ request.user.identifier }}" autocomplete="username" class="hidden" readonly />
+                <div>
+                    <label for="passkey-password" class="text-sm font-medium text-slate-700">Your current password</label>
+                    <input id="passkey-password" type="password" name="password" autocomplete="current-password" required class="form-control" />
+                </div>
+                <div>
+                    <label for="passkey-name" class="text-sm font-medium text-slate-700">Name (optional)</label>
+                    <input id="passkey-name" type="text" name="name" maxlength="100" autocomplete="off" placeholder="e.g. Phone or security key" class="form-control" />
+                </div>
+                <div class="hidden rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert" data-passkey-error></div>
+                <div class="flex justify-end gap-3">
+                    <button type="button" class="btn btn-secondary" data-passkey-cancel>Cancel</button>
+                    <button type="submit" class="btn btn-primary">Continue</button>
+                </div>
+            </form>
+        </dialog>
+    {% endif %}
+</section>
