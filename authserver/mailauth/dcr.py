@@ -74,7 +74,7 @@ class MNDynamicClientRegistrationView(RegistrationEndpointMixin, DynamicClientRe
     anything is created.
 
     ``post()`` is a copy of ``DynamicClientRegistrationView.post()``
-    (django-oauth-toolkit 3.4.0) with the domain lookup added instead of a
+    (django-oauth-toolkit 3.4.1) with the domain lookup added instead of a
     call to ``super()``: ``MNApplication.domain`` is ``null=True`` but not
     ``blank=True``, so the ``full_clean()`` inside upstream's ``post()``
     rejects an application that has no domain yet - the domain has to be on

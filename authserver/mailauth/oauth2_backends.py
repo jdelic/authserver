@@ -24,8 +24,8 @@ class MNOAuthLibCore(OAuthLibCore):
     off, see COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS in settings.
 
     Authorization errors that django-oauth-toolkit turns into redirects inside
-    the view never reach this method; ScopeValidationAuthView.error_response()
-    adds `iss` to those.
+    the view never reach this method; ScopeValidationAuthView.redirect() adds
+    `iss` to those.
     """
 
     def create_authorization_response(self, request: HttpRequest, scopes: str, credentials: Dict[str, Any],

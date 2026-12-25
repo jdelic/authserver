@@ -84,6 +84,11 @@ class ScopeValidationAuthView(AuthorizationView):
         super().__init__(**kwargs)
 
     def redirect(self, redirect_to: str, application: Optional[MNApplication]) -> HttpResponse:
+        """
+        All authorization responses, including errors, are sent to the client through this method.
+        """
+        # RFC 9207 requires `iss` in every one of them. MNOAuthLibCore only sees the ones oauthlib creates.
+        redirect_to = add_iss_parameter(redirect_to, self.request)
         # let the base class validate the redirect URI's scheme against the allowed schemes
         response = super().redirect(redirect_to, application)
         target = response.url
@@ -104,17 +109,6 @@ class ScopeValidationAuthView(AuthorizationView):
                 request=self.request,
             ),
         )
-
-    def error_response(self, error: Any, application: Any, **kwargs: Any) -> HttpResponse:
-        """
-        RFC 9207 requires the `iss` parameter in authorization error responses
-        as well. django-oauth-toolkit builds those redirects here in the view
-        instead of going through MNOAuthLibCore, so add it on the way out.
-        """
-        response = super().error_response(error, application, **kwargs)
-        if response.has_header("Location"):
-            response["Location"] = add_iss_parameter(response["Location"], self.request)
-        return response
 
     def form_valid(self, form: AllowForm) -> HttpResponse:
         """

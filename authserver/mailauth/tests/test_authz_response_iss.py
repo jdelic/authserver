@@ -3,6 +3,7 @@ import hashlib
 import json
 import secrets
 from typing import Optional
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from django.http import HttpResponse
@@ -141,6 +142,23 @@ class RFC9207AuthzResponseIssTests(TestCase):
         query = parse_qs(urlsplit(response.url).query)
         self.assertEqual(["invalid_scope"], query["error"])
         self.assertEqual(["https://testserver/o2"], query["iss"])
+
+    def test_native_app_responses_contain_iss_parameter(self) -> None:
+        """Native apps get a page that forwards the browser instead of a redirect."""
+        redirect_uri = "http://127.0.0.1/callback"
+        self.app.redirect_uris = redirect_uri
+        self.app.save()
+        # only the target matters here, not the page
+        render = mock.patch("mailauth.views.render_to_string", return_value="")
+        render.start()
+        self.addCleanup(render.stop)
+        for scope, parameter in [("openid", "code"), ("not-a-real-scope", "error")]:
+            with self.subTest(parameter=parameter):
+                response = self._authorize(self.app, redirect_uri, secrets.token_urlsafe(48), scope=scope)
+                self.assertEqual(200, response.status_code)
+                query = parse_qs(urlsplit(response.url).query)
+                self.assertIn(parameter, query)
+                self.assertEqual(["https://testserver/o2"], query["iss"])
 
     def test_discovery_documents_advertise_iss_parameter_support(self) -> None:
         oidc_response = self.client.get("/o2/.well-known/openid-configuration", secure=True)
