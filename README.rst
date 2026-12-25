@@ -212,7 +212,16 @@ Access to the stored procedure API is managed by the ``django-admin.py spapi``
 command which allows you to ``grant`` access to database users, ``install`` the
 stored procedures on the database and ``check`` whether the stored procedures
 have been installed or if a specific database user has ``execute`` access to
-the stored procedures. For more information, please run:
+the stored procedures. Only database users that have been granted access can
+execute them.
+
+When upgrading from v0.1.122 or older, run ``spapi grant <database user>`` for
+your mail server's database user **before** ``spapi install``. Older versions
+let every database user execute the stored procedures and lost the grants on
+every ``install``, so your mail server may depend on access that ``install``
+now removes. Grants made before ``install`` are kept.
+
+For more information, please run:
 
 .. code-block:: shell
 
