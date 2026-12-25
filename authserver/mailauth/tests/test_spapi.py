@@ -1,8 +1,11 @@
+from io import StringIO
+
 from django.core.management import call_command
 from django.db import connection
 from django.test import TestCase
 
 from mailauth import models
+from mailauth.management.commands.spapi import Command
 
 
 class SPAPIServiceUserTests(TestCase):
@@ -98,3 +101,59 @@ class SPAPIServiceUserTests(TestCase):
             row = cursor.fetchone()
 
         self.assertIsNone(row)
+
+
+class SPAPIInstallTests(TestCase):
+    """
+    Uses predefined PostgreSQL roles, because the test user may not be allowed to create roles.
+    """
+    def run_spapi(self, *args: str) -> str:
+        err = StringIO()
+        call_command("spapi", *args, stderr=err)
+        return err.getvalue()
+
+    def can_execute(self, role: str, function: str = "authserver_get_credentials(varchar)") -> bool:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT has_function_privilege(%s, %s, 'execute')", [role, function])
+            return bool(cursor.fetchone()[0])
+
+    def test_only_granted_users_can_execute_the_functions(self) -> None:
+        self.assertIn("No database user has been granted access", self.run_spapi("install"))
+        self.assertFalse(self.can_execute("pg_monitor"))
+
+        self.run_spapi("grant", "pg_monitor")
+        # reinstalling keeps the grants
+        self.assertIn("with access to the stored procedure API: pg_monitor", self.run_spapi("install"))
+        for function in Command.spapi_signatures:
+            self.assertTrue(self.can_execute("pg_monitor", function), function)
+            self.assertFalse(self.can_execute("pg_signal_backend", function), function)
+        # only used by the other functions
+        self.assertFalse(self.can_execute("pg_monitor", "authserver_get_alias(varchar, varchar)"))
+
+    def test_check_only_accepts_granted_users(self) -> None:
+        self.run_spapi("install")
+        with connection.cursor() as cursor:
+            for function in Command.spapi_signatures:
+                cursor.execute("GRANT EXECUTE ON FUNCTION %s TO PUBLIC" % function)
+        with self.assertRaises(SystemExit):
+            self.run_spapi("check", "--grant", "pg_monitor")
+
+        self.run_spapi("grant", "pg_monitor")
+        self.assertIn("User pg_monitor has access", self.run_spapi("check", "--grant", "pg_monitor"))
+        self.run_spapi("install")
+        self.assertTrue(self.can_execute("pg_monitor"))
+        self.assertFalse(self.can_execute("pg_signal_backend"))
+
+    def test_functions_have_a_fixed_search_path(self) -> None:
+        self.run_spapi("install")
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT proname, proconfig FROM pg_proc WHERE starts_with(proname, 'authserver_')")
+            functions = cursor.fetchall()
+            self.assertGreater(len(functions), len(Command.spapi_signatures))
+            for name, config in functions:
+                self.assertEqual(["search_path=public, pg_temp"], config, name)
+
+            models.Domain.objects.create(name="example.com")
+            cursor.execute("CREATE TEMP TABLE mailauth_domain (name varchar)")
+            cursor.execute("SELECT authserver_check_domain('example.com')")
+            self.assertEqual("example.com", cursor.fetchone()[0])
