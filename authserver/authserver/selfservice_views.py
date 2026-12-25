@@ -200,8 +200,8 @@ class DashboardContextMixin:
 
 class SelfServiceAccessMixin(LoginRequiredMixin):
     login_url = "authserver-login"
-    # sub-users can't manage aliases, mailing lists or sub-users
-    subuser_allowed = True
+    # Views have to opt in to be usable by sub-users, who can't manage aliases, mailing lists or sub-users.
+    subuser_allowed = False
 
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         if request.session.get(SERVICE_USER_SESSION_KEY):
@@ -238,6 +238,8 @@ class HomeView(AuthPageContextMixin, DashboardContextMixin, View):
 
 
 class DashboardView(SelfServiceAccessMixin, DashboardContextMixin, View):
+    subuser_allowed = True
+
     def get(self, request: HttpRequest) -> HttpResponse:
         return self.render_dashboard(request, active_tab=self.get_active_tab(request))
 
@@ -282,8 +284,6 @@ class SelfServiceLogoutView(View):
 
 
 class EmailAliasCreateView(SelfServiceAccessMixin, DashboardContextMixin, View):
-    subuser_allowed = False
-
     def post(self, request: HttpRequest) -> HttpResponse:
         form = EmailAliasCreateForm(request.user, request.POST)
         if form.is_valid():
@@ -301,8 +301,6 @@ class NamespaceDeletion:
 
 
 class EmailAliasActionMixin(SelfServiceAccessMixin):
-    subuser_allowed = False
-
     def get_owned_alias(self, alias_id: int, request: HttpRequest) -> EmailAlias:
         return get_object_or_404(EmailAlias.objects.select_related("domain"), pk=alias_id, user=request.user)
 
@@ -452,8 +450,6 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
 
 class MailingListBaseView(SelfServiceAccessMixin, View):
     template_name = "selfservice/mailing_list_form.html"
-    subuser_allowed = False
-
     def get_owned_user_alias(self, request: HttpRequest, alias_id: int) -> EmailAlias:
         return get_object_or_404(
             EmailAlias.objects.select_related("domain", "forward_to"),
@@ -599,6 +595,8 @@ class MailingListDeleteView(MailingListBaseView):
 
 
 class ServiceUserCreateView(SelfServiceAccessMixin, DashboardContextMixin, View):
+    subuser_allowed = True
+
     def post(self, request: HttpRequest) -> HttpResponse:
         form = ServiceUserCreateForm(request.user, request.POST)
         if form.is_valid():
@@ -618,6 +616,8 @@ class ServiceUserCreateView(SelfServiceAccessMixin, DashboardContextMixin, View)
 
 
 class ServiceUserDeleteView(SelfServiceAccessMixin, View):
+    subuser_allowed = True
+
     def post(self, request: HttpRequest, service_user_id: int) -> HttpResponse:
         service_user = get_object_or_404(MNServiceUser, pk=service_user_id, user=request.user)
         username = service_user.username
@@ -627,6 +627,8 @@ class ServiceUserDeleteView(SelfServiceAccessMixin, View):
 
 
 class EmailAgentAuthTokenCreateView(SelfServiceAccessMixin, View):
+    subuser_allowed = True
+
     def post(self, request: HttpRequest) -> HttpResponse:
         token, _raw_token = EmailAgentAuthToken.objects.issue_token(request.user)
         messages.success(
@@ -637,6 +639,8 @@ class EmailAgentAuthTokenCreateView(SelfServiceAccessMixin, View):
 
 
 class EmailAgentAuthTokenCleanupView(SelfServiceAccessMixin, View):
+    subuser_allowed = True
+
     def post(self, request: HttpRequest) -> HttpResponse:
         deleted_count, _ = EmailAgentAuthToken.objects.filter(creator=request.user, burned=True).delete()
         if deleted_count:
@@ -650,6 +654,8 @@ class EmailAgentAuthTokenCleanupView(SelfServiceAccessMixin, View):
 
 
 class EmailAgentAuthTokenBurnView(SelfServiceAccessMixin, View):
+    subuser_allowed = True
+
     def post(self, request: HttpRequest, token_id: int) -> HttpResponse:
         token = get_object_or_404(EmailAgentAuthToken, pk=token_id, creator=request.user)
         if token.burn():
@@ -660,8 +666,6 @@ class EmailAgentAuthTokenBurnView(SelfServiceAccessMixin, View):
 
 
 class SubUserMixin(SelfServiceAccessMixin):
-    subuser_allowed = False
-
     def get_subuser(self, request: HttpRequest, user_id: Any) -> MNUser:
         return get_object_or_404(
             MNUser.objects.select_related("delivery_mailbox__domain", "namespace_alias__domain"),

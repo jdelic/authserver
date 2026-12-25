@@ -6,6 +6,7 @@ from django.test.utils import override_settings
 from django.urls import reverse
 from django.utils.html import escape
 
+from authserver import selfservice_views
 from authserver.selfservice_views import DASHBOARD_TAB_SUBUSERS
 from mailauth import models
 from mailauth.tests.test_namespaces import NamespaceFixtureMixin
@@ -274,6 +275,23 @@ class SubUserDashboardRestrictionTests(NamespaceFixtureMixin, TestCase):
         response = self.client.get("/")
         self.assertEqual(200, response.status_code)
         self.assertEqual("service-users", response.context["active_tab"])
+
+    def test_only_these_views_allow_subusers(self) -> None:
+        # extend this list deliberately: everything else must stay closed to sub-users
+        self.assertFalse(selfservice_views.SelfServiceAccessMixin.subuser_allowed)
+        allowed = {
+            name for name, view in vars(selfservice_views).items()
+            if isinstance(view, type) and issubclass(view, selfservice_views.SelfServiceAccessMixin)
+            and view.subuser_allowed
+        }
+        self.assertEqual({
+            "DashboardView",
+            "ServiceUserCreateView",
+            "ServiceUserDeleteView",
+            "EmailAgentAuthTokenCreateView",
+            "EmailAgentAuthTokenCleanupView",
+            "EmailAgentAuthTokenBurnView",
+        }, allowed)
 
     def test_subuser_cannot_use_alias_mailing_list_or_login_views(self) -> None:
         mlist = models.MailingList.objects.create(name="list", addresses=["a@example.org"], owner=self.sub)
