@@ -3,7 +3,7 @@ import ipaddress
 import json
 import logging
 from datetime import datetime
-from typing import Any, List, NamedTuple, Optional, cast
+from typing import Any, Dict, List, NamedTuple, Optional, cast
 from urllib.parse import parse_qs, urlparse, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -80,6 +80,10 @@ class AppHandoffResponse(HttpResponse):
         return self.redirect_to
 
 
+class MissingPermissions(Exception):
+    pass
+
+
 class ScopeValidationAuthView(AuthorizationView):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -106,6 +110,15 @@ class ScopeValidationAuthView(AuthorizationView):
             ),
         )
 
+    def create_authorization_response(self, request: HttpRequest, scopes: str, credentials: Dict[str, Any],
+                                      allow: bool) -> Any:
+        # every code is created here, including those for requests that skip the consent page
+        if allow:
+            app = get_application_model().objects.get(client_id=credentials["client_id"])
+            if find_missing_permissions(app, cast(MNUser, request.user)):
+                raise MissingPermissions()
+        return super().create_authorization_response(request, scopes, credentials, allow)
+
     def form_valid(self, form: AllowForm) -> HttpResponse:
         """
         use the base class' form logic, but always behave like users didn't authorize the app
@@ -126,11 +139,15 @@ class ScopeValidationAuthView(AuthorizationView):
     def get(self, request: AuthenticatedHttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         _log.debug("ScopeValidationAuthView.get()")
         # super.get will initialize self.oauth2_data and now we can do additional validation
-        resp = super().get(request, *args, **kwargs)
+        resp = None  # type: Optional[HttpResponse]
+        try:
+            resp = super().get(request, *args, **kwargs)
+        except MissingPermissions:
+            pass  # handled below
 
         # An AppHandoffResponse is a redirect to the client rendered as a page, so it has the
         # same semantics as the 302 the base class would otherwise return.
-        if isinstance(resp, AppHandoffResponse) or not (resp.status_code >= 200 and resp.status_code < 300):
+        if resp is not None and (isinstance(resp, AppHandoffResponse) or not 200 <= resp.status_code < 300):
             return resp
 
         app = self.oauth2_data['application']  # type: MNApplication
@@ -145,7 +162,7 @@ class ScopeValidationAuthView(AuthorizationView):
             # the client doesn't want the user to see a page (OpenID Connect Core 1.0 section 3.1.2.1)
             return self._send_error(AccessDeniedError if missing_permissions else ConsentRequired)
 
-        if missing_permissions:
+        if missing_permissions or resp is None:
             return render(
                 request,
                 "oauth2_provider/unauthorized.html",

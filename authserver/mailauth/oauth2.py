@@ -46,6 +46,16 @@ class ClientPermissionValidator(OAuth2Validator):
     def validate_silent_authorization(self, request: Any) -> bool:
         return True
 
+    def validate_user(self, username: str, password: str, client: MNApplication, request: Any,
+                      *args: Any, **kwargs: Any) -> bool:
+        if not super().validate_user(username, password, client, request, *args, **kwargs):
+            return False
+        if find_missing_permissions(client, request.user):
+            _log.warning("Rejecting password grant for client %s (%s): missing permissions for user %s",
+                         client.name, client.client_id, request.user.identifier)
+            return False
+        return True
+
     def validate_refresh_token(self, refresh_token: str, client: MNApplication,
                                request: AuthenticatedHttpRequest, *args: Any, **kwargs: Any) -> bool:
         res = super().validate_refresh_token(refresh_token, client, request, *args, **kwargs)
