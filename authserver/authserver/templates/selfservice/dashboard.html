@@ -1,4 +1,5 @@
 {% extends "registration/base.html" %}
+{% load static %}
 
 {% block title %}Dashboard | {{ company_name }}{% endblock %}
 
@@ -569,6 +570,8 @@
     {% if 'passkeys' in available_tabs %}
         {% include "selfservice/passkeys_panel.html" %}
     {% endif %}
+    {# also needed without the panel, to confirm the deletion of a sub-user's passkeys #}
+    <script src="{% static 'js/passkeys.js' %}" defer></script>
 
     <script>
         (() => {

@@ -41,7 +41,8 @@ def resolve_rp(request: HttpRequest) -> RelyingParty:
         domain = Domain.objects.find_passkey_domain(split_domain_port(host)[0])
     except Domain.DoesNotExist as e:
         raise PasskeysUnavailable() from e
-    return RelyingParty(domain=domain, expected_origin=f"https://{host}")
+    # some proxies add the default port, but browsers never include it in the origin
+    return RelyingParty(domain=domain, expected_origin=f"https://{host.removesuffix(':443')}")
 
 
 def get_login_alias(request: HttpRequest) -> str:

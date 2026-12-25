@@ -66,13 +66,14 @@ class PasskeyBackend(MNUserAuthenticationBackend):
             _log.warning("Rejected passkey %s of %s: %s", passkey.pk, user.identifier, e)
             return None
 
-        updated = WebAuthnCredential.objects.filter(pk=passkey.pk).update(
+        # sign_count is part of the filter so that overlapping logins can't lower the counter
+        updated = WebAuthnCredential.objects.filter(pk=passkey.pk, sign_count=passkey.sign_count).update(
             sign_count=verified.new_sign_count,
             backup_state=verified.credential_backed_up,
             last_used_at=timezone.now(),
         )
         if not updated:
-            # deleted in the meantime
+            _log.info("Rejected passkey %s of %s: it was used or deleted in the meantime", passkey.pk, user.identifier)
             return None
 
         _log.info("User %s logged in with passkey %s", user.identifier, passkey.pk)

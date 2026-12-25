@@ -6,12 +6,14 @@ from typing import Any, Dict, Optional, cast
 
 from django.contrib import messages
 from django.contrib.auth import authenticate, hashers, login
+from django.contrib.sessions.models import Session
 from django.db import IntegrityError, transaction
+from django.db.models import QuerySet
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.utils import timezone
 from django.views import View
-from django_ratelimit.core import is_ratelimited
+from django_ratelimit.core import get_usage, is_ratelimited
 from webauthn import base64url_to_bytes, generate_authentication_options, generate_registration_options, \
     verify_registration_response
 from webauthn.helpers import bytes_to_base64url, options_to_json_dict, parse_registration_credential_json
@@ -63,15 +65,12 @@ class PasskeyProtocolView(View):
             raise Http404() from e
 
         try:
-            if self.is_ratelimited(request, self.ratelimit_rate):
+            if is_ratelimited(request, group=type(self).__name__, key=self.ratelimit_key, rate=self.ratelimit_rate,
+                              increment=True):
                 raise PasskeyError("Too many attempts. Please try again later.", status=429)
             return JsonResponse(self.handle(request, rp, self.parse_body(request)))
         except PasskeyError as e:
             return JsonResponse({"error": e.message}, status=e.status)
-
-    def is_ratelimited(self, request: HttpRequest, rate: str, group: str = "", increment: bool = True) -> bool:
-        return is_ratelimited(request, group=f"{type(self).__name__}{group}", key=self.ratelimit_key, rate=rate,
-                              increment=increment)
 
     def parse_body(self, request: HttpRequest) -> Dict[str, Any]:
         try:
@@ -91,7 +90,15 @@ class PasskeyProtocolView(View):
         }
 
     def pop_state(self, request: HttpRequest, key: str, rp: RelyingParty) -> Dict[str, Any]:
-        state = request.session.pop(key, None)
+        with transaction.atomic():
+            # request.session may be outdated. The lock makes overlapping requests wait, so only one gets the state.
+            session = Session.objects.select_for_update().filter(session_key=request.session.session_key).first()
+            data = session.get_decoded() if session is not None else {}
+            state = data.pop(key, None)
+            if session is not None and state is not None:
+                session.session_data = Session.objects.encode(data)
+                session.save(update_fields=["session_data"])
+                request.session.pop(key, None)
         if state is None or state["rp_id"] != rp.rp_id or time.time() - state["created"] > STATE_MAX_AGE_SECONDS:
             raise PasskeyError("This request has expired. Please try again.")
         return cast(Dict[str, Any], state)
@@ -104,12 +111,14 @@ class PasskeyRegistrationView(SelfServiceAccessMixin, PasskeyProtocolView):
     subuser_allowed = True
     ratelimit_key = "user"
 
-    def check_limit(self, user: MNUser, rp: RelyingParty, replaced: Optional[WebAuthnCredential]) -> None:
+    def get_kept_passkeys(self, user: MNUser, rp: RelyingParty,
+                          replaced: Optional[WebAuthnCredential]) -> QuerySet[WebAuthnCredential]:
         passkeys = WebAuthnCredential.objects.filter(user=user, rp_id=rp.rp_id)
-        if replaced is not None:
-            passkeys = passkeys.exclude(pk=replaced.pk)
+        return passkeys.exclude(pk=replaced.pk) if replaced is not None else passkeys
+
+    def check_limit(self, user: MNUser, rp: RelyingParty, count: int) -> None:
         limit = user.max_passkeys_per_domain
-        if passkeys.count() >= limit:
+        if count >= limit:
             raise PasskeyError(f"You have reached the maximum of {limit} passkey{'s' if limit != 1 else ''} for "
                                f"{rp.rp_id}. Remove one or contact an administrator.")
 
@@ -118,13 +127,19 @@ class PasskeyRegistrationOptionsView(PasskeyRegistrationView):
     ratelimit_rate = "60/h"
     wrong_password_rate = "10/h"
 
+    def is_wrong_password_limit_reached(self, request: HttpRequest, increment: bool) -> bool:
+        # not is_ratelimited(), because that's only true once the limit is exceeded
+        usage = get_usage(request, group=f"{type(self).__name__}-password", key=self.ratelimit_key,
+                          rate=self.wrong_password_rate, increment=increment)
+        return usage is not None and usage["count"] >= usage["limit"]
+
     def check_password(self, request: HttpRequest, password: Any) -> None:
         # Without this, whoever takes over a session could add a passkey and keep access. Only wrong passwords
         # count, so registering several passkeys in a row works.
-        if self.is_ratelimited(request, self.wrong_password_rate, group="-password", increment=False):
+        if self.is_wrong_password_limit_reached(request, increment=False):
             raise PasskeyError("Too many wrong passwords. Please try again later.", status=429)
         if not isinstance(password, str) or not hashers.check_password(password, cast(MNUser, request.user).password):
-            self.is_ratelimited(request, self.wrong_password_rate, group="-password")
+            self.is_wrong_password_limit_reached(request, increment=True)
             raise PasskeyError("The password is not correct.", status=403)
 
     def handle(self, request: HttpRequest, rp: RelyingParty, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -136,13 +151,8 @@ class PasskeyRegistrationOptionsView(PasskeyRegistrationView):
             if not isinstance(body["replaces"], int):
                 raise PasskeyError("Invalid request.")
             replaced = get_object_or_404(WebAuthnCredential, pk=body["replaces"], user=user, rp_id=rp.rp_id)
-        self.check_limit(user, rp, replaced)
-
-        # The authenticator would overwrite an existing passkey for the same account, so it must refuse to register
-        # a second one, unless that's what the user wants.
-        existing = WebAuthnCredential.objects.filter(user=user, rp_id=rp.rp_id)
-        if replaced is not None:
-            existing = existing.exclude(pk=replaced.pk)
+        kept = list(self.get_kept_passkeys(user, rp, replaced))
+        self.check_limit(user, rp, len(kept))
 
         # only saved once a passkey was registered
         user_handle = bytes(user.webauthn_user_handle or secrets.token_bytes(32))
@@ -158,12 +168,14 @@ class PasskeyRegistrationOptionsView(PasskeyRegistrationView):
                 resident_key=ResidentKeyRequirement.REQUIRED,
                 user_verification=UserVerificationRequirement.REQUIRED,
             ),
+            # The authenticator would overwrite an existing passkey for the same account, so it must refuse to register
+            # a second one, unless that's what the user wants.
             exclude_credentials=[
                 PublicKeyCredentialDescriptor(
                     id=bytes(passkey.credential_id),
                     transports=[AuthenticatorTransport(transport) for transport in passkey.transports],
                 )
-                for passkey in existing
+                for passkey in kept
             ],
             supported_pub_key_algs=algorithms.get_enabled_cose_ids(),
             timeout=STATE_MAX_AGE_SECONDS * 1000,
@@ -205,9 +217,12 @@ class PasskeyRegistrationVerifyView(PasskeyRegistrationView):
                 user = MNUser.objects.select_for_update().get(pk=request.user.pk)
                 replaced = None
                 if state["replaces"] is not None:
-                    replaced = WebAuthnCredential.objects.filter(
+                    replaced = WebAuthnCredential.objects.select_for_update().filter(
                         pk=state["replaces"], user=user, rp_id=rp.rp_id).first()
-                self.check_limit(user, rp, replaced)
+                    if replaced is None:
+                        raise PasskeyError("The passkey you wanted to replace was deleted. Please try again.",
+                                           status=409)
+                self.check_limit(user, rp, self.get_kept_passkeys(user, rp, replaced).count())
 
                 if user.webauthn_user_handle is None:
                     user.webauthn_user_handle = user_handle
@@ -233,6 +248,7 @@ class PasskeyRegistrationVerifyView(PasskeyRegistrationView):
                     user_name=state["user_name"],
                 )
         except IntegrityError as e:
+            _log.warning("Could not save a passkey of %s: %s", request.user, e)
             raise PasskeyError("This passkey is already registered.") from e
 
         _log.info("User %s registered passkey %s (%s, %s)%s", user.identifier, passkey.pk, rp.rp_id, algorithm.name,

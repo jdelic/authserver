@@ -905,3 +905,8 @@ Differences in the implementation
   alias.
 * **Session (§7.3):** ``authserver_login_method`` isn't stored. Only the optional
   ``amr`` claim (§10) needs it.
+* **Overlapping requests (§6.2, §7):** a challenge is removed from the session row
+  under a lock, so only one request can use it. A login is rejected if the
+  passkey's counter changed while it was being verified.
+* **Replacing (§7.2):** if the old passkey was deleted before the new one was
+  registered, the request fails with 409 instead of adding a passkey.

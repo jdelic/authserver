@@ -184,22 +184,8 @@ class DashboardContextMixin:
             "passkey_domains": [{"rp_id": name, "passkeys": passkeys} for name, passkeys in by_domain.items()],
             "passkey_limit": user.max_passkeys_per_domain,
             "passkey_limit_reached": len(current) >= user.max_passkeys_per_domain,
-            "passkey_suggest_second": len(current) == 1 and not current[0].backup_eligible,
+            "passkey_suggest_second": len(current) == 1 and not current[0].backup_state,
         }
-
-    def get_available_tabs(self, request: HttpRequest) -> list[str]:
-        user = cast(MNUser, request.user)
-        tabs = SUBUSER_DASHBOARD_TABS if user.is_subuser else VALID_DASHBOARD_TABS
-        if find_rp(request) is None and not WebAuthnCredential.objects.filter(user=user).exists():
-            tabs = [tab for tab in tabs if tab != DASHBOARD_TAB_PASSKEYS]
-        return tabs
-
-    def get_active_tab(self, request: HttpRequest, active_tab: Optional[str] = None) -> str:
-        available = self.get_available_tabs(request)
-        candidate = active_tab or request.GET.get("tab", available[0])
-        if candidate not in available:
-            return available[0]
-        return candidate
 
     def get_dashboard_context(
         self,
@@ -210,16 +196,21 @@ class DashboardContextMixin:
         subuser_form: Optional[SubUserCreateForm] = None,
     ) -> dict[str, Any]:
         user = cast(MNUser, request.user)
+        passkey_context = self.get_passkey_context(user, find_rp(request))
+        tabs = SUBUSER_DASHBOARD_TABS if user.is_subuser else VALID_DASHBOARD_TABS
+        if not passkey_context["passkey_domains"]:
+            tabs = [tab for tab in tabs if tab != DASHBOARD_TAB_PASSKEYS]
+        active_tab = active_tab or request.GET.get("tab")
         context = {
             "service_user_form": (
                 service_user_form if service_user_form is not None else ServiceUserCreateForm(user)
             ),
-            "active_tab": self.get_active_tab(request, active_tab),
-            "available_tabs": self.get_available_tabs(request),
+            "active_tab": active_tab if active_tab in tabs else tabs[0],
+            "available_tabs": tabs,
             "email_agent_tokens": self.get_email_agent_tokens(user),
             "service_users": self.get_service_users(user),
             "is_subuser": user.is_subuser,
-            **self.get_passkey_context(user, find_rp(request)),
+            **passkey_context,
         }  # type: dict[str, Any]
         if user.is_subuser:
             context["namespace_alias"] = user.namespace_alias
@@ -293,14 +284,14 @@ class HomeView(AuthPageContextMixin, DashboardContextMixin, View):
         if request.user.is_staff:
             return redirect("/admin/")
 
-        return self.render_dashboard(request, active_tab=self.get_active_tab(request))
+        return self.render_dashboard(request)
 
 
 class DashboardView(SelfServiceAccessMixin, DashboardContextMixin, View):
     subuser_allowed = True
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        return self.render_dashboard(request, active_tab=self.get_active_tab(request))
+        return self.render_dashboard(request)
 
 
 class SelfServiceLoginView(AuthPageContextMixin, LoginView):

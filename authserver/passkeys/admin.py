@@ -9,8 +9,8 @@ from passkeys.models import WebAuthnCredential
 
 class WebAuthnCredentialInline(admin.TabularInline):
     model = WebAuthnCredential
-    fields = readonly_fields = ('rp_id', 'name', 'user_name', 'algorithm_name', 'backup_eligible', 'created_at',
-                                'last_used_at',)
+    fields = readonly_fields = ('rp_id', 'name', 'user_name', 'algorithm_name', 'backup_eligible',
+                                'backup_state', 'created_at', 'last_used_at',)
     ordering = ('rp_id', 'created_at',)
     extra = 0
 

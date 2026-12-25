@@ -267,6 +267,12 @@ to a comma-separated list of names, for example ``ES256,RS256``. Passkeys that
 use these algorithms can't be used to log in anymore. ``manage.py passkeys
 algorithms`` shows how many users that affects.
 
+Passkey requests are rate-limited, like the other login endpoints. By default,
+every gunicorn worker counts on its own, so with two workers up to twice as many
+requests are possible. For exact limits, set ``CACHE_URL`` to a cache that all
+workers share. Login requests are counted per client IP address. If authserver
+only sees the address of your reverse proxy, all users share these limits.
+
 
 Docker Auth
 -----------

@@ -30,8 +30,8 @@ class WebAuthnCredential(models.Model):
     transports = ArrayField(models.CharField(max_length=32), default=list, blank=True)
     aaguid = models.UUIDField(null=True, blank=True)
     # the authenticator may sync this passkey to other devices / has done so
-    backup_eligible = models.BooleanField("Synced passkey", default=False)
-    backup_state = models.BooleanField(default=False)
+    backup_eligible = models.BooleanField("Can be synced", default=False)
+    backup_state = models.BooleanField("Synced", default=False)
     name = models.CharField(max_length=100)
     # the alias the user was logged in with at registration; authenticators show it in their passkey picker
     user_name = models.CharField("Account name", max_length=511)

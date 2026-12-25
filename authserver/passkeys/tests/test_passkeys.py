@@ -1,14 +1,17 @@
 import json
 from io import StringIO
-from typing import Any, Dict, Optional, cast
+from typing import Any, Dict, List, Optional, cast
+from unittest.mock import patch
 
 from django.contrib.auth import SESSION_KEY
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
-from django.test import RequestFactory, SimpleTestCase, TestCase
-from django.test.utils import override_settings
+from django.db import connection
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase
+from django.test.utils import CaptureQueriesContext, override_settings
 from django.urls import reverse
+from webauthn import verify_authentication_response
 from webauthn.helpers import base64url_to_bytes
 
 from authserver.selfservice_views import SERVICE_USER_SESSION_KEY, SERVICE_USER_USERNAME_SESSION_KEY
@@ -18,6 +21,7 @@ from passkeys import algorithms
 from passkeys.models import WebAuthnCredential
 from passkeys.rp import LOGIN_ALIAS_SESSION_KEY, PasskeysUnavailable, resolve_rp
 from passkeys.tests.softauthn import COSE_IDS, FLAG_USER_PRESENT, SoftAuthenticator
+from passkeys.views import PasskeyLoginVerifyView
 
 
 HOST = "auth.example.com"
@@ -154,8 +158,8 @@ class RegistrationTests(PasskeyTestCase):
         # a challenge is only issued with the right password
         self.assertEqual(400, self.post("passkey-register-verify", {"credential": {}}).status_code)
 
-        for _ in range(7):
-            self.registration_options("wrong")
+        for _ in range(6):
+            self.assertEqual(403, self.registration_options("wrong").status_code)
         self.assertEqual(429, self.registration_options().status_code)
 
     def test_only_for_users_who_can_have_passkeys(self) -> None:
@@ -366,6 +370,39 @@ class LoginTests(PasskeyTestCase):
         self.assertEqual(400, self.post("passkey-login-verify", {"credential": credential}).status_code)
         self.assertNotIn(SESSION_KEY, self.client.session)
 
+    def test_overlapping_requests_cannot_share_a_challenge(self) -> None:
+        credential = self.authenticator.authenticate(self.post("passkey-login-options", {}).json())
+        other = Client()
+        other.cookies = self.client.cookies.copy()
+        pop_state = PasskeyLoginVerifyView.pop_state
+        responses = []  # type: List[Any]
+
+        def log_in_elsewhere_first(view: Any, request: Any, *args: Any) -> Any:
+            self.assertIn("passkeys_authentication_state", request.session)
+            if not responses:
+                responses.append(None)
+                responses[0] = other.post(reverse("passkey-login-verify"), json.dumps({"credential": credential}),
+                                          content_type="application/json", secure=True, headers={"host": HOST})
+            return pop_state(view, request, *args)
+
+        with patch.object(PasskeyLoginVerifyView, "pop_state", log_in_elsewhere_first):
+            response = self.post("passkey-login-verify", {"credential": credential})
+        self.assertEqual([200], [r.status_code for r in responses])
+        self.assertEqual(400, response.status_code)
+
+    def test_overlapping_logins_cannot_lower_the_sign_counter(self) -> None:
+        self.authenticator.sign_count = 6
+
+        def verify(**kwargs: Any) -> Any:
+            verified = verify_authentication_response(**kwargs)
+            WebAuthnCredential.objects.update(sign_count=7)
+            return verified
+
+        with patch("passkeys.backend.verify_authentication_response", verify):
+            self.assertLoginRejected(self.passkey_login(self.authenticator))
+        self.passkey.refresh_from_db()
+        self.assertEqual(7, self.passkey.sign_count)
+
     def test_sign_counter_must_increase(self) -> None:
         self.assertEqual(200, self.passkey_login(self.authenticator).status_code)
         self.authenticator.sign_count = 5
@@ -441,6 +478,9 @@ class RelyingPartyTests(PasskeyTestCase):
     def test_expected_origin_includes_the_port(self) -> None:
         request = RequestFactory().get("/", secure=True, headers={"host": "auth.example.com:8443"})
         self.assertEqual("https://auth.example.com:8443", resolve_rp(request).expected_origin)
+        # browsers leave out the default port
+        request = RequestFactory().get("/", secure=True, headers={"host": "auth.example.com:443"})
+        self.assertEqual("https://auth.example.com", resolve_rp(request).expected_origin)
 
     def test_endpoints_do_not_exist_where_unavailable(self) -> None:
         self.password_login()
@@ -540,6 +580,15 @@ class ReplaceTests(PasskeyTestCase):
         self.assertEqual("Laptop", self.register(name="Laptop", replaces=new.pk).name)
         self.assertContains(self.get_dashboard(), "still uses an older signature type (ES256)")
 
+    def test_does_not_add_a_passkey_if_the_old_one_was_deleted(self) -> None:
+        self.password_login()
+        old = self.register()
+        options = self.registration_options(replaces=old.pk).json()
+        old.delete()
+        credential = SoftAuthenticator(f"https://{HOST}").register(options)
+        self.assertEqual(409, self.post("passkey-register-verify", {"credential": credential}).status_code)
+        self.assertFalse(WebAuthnCredential.objects.exists())
+
     def test_only_own_passkeys_for_this_domain(self) -> None:
         Domain.objects.create(name="example.org", passkeys_enabled=True)
         self.password_login("bob@example.com")
@@ -586,7 +635,7 @@ class ManagementTests(PasskeyTestCase):
         self.assertEqual(["example.org", "a.example.org"], [d["rp_id"] for d in response.context["passkey_domains"]])
         self.assertContains(response, "data-passkey-row", count=2)
         self.assertContains(response, "data-passkey-replace=", count=1)
-        self.assertContains(response, "is bound to one device")
+        self.assertContains(response, "isn't synced to other devices")
 
         # without passkeys for this host, existing ones can still be managed, but not added
         Domain.objects.update(passkeys_enabled=False)
@@ -601,6 +650,37 @@ class ManagementTests(PasskeyTestCase):
         response = self.get_dashboard()
         self.assertEqual("aliases", response.context["active_tab"])
         self.assertNotContains(response, 'data-dashboard-tab="passkeys"')
+
+    def test_dashboard_loads_passkeys_once(self) -> None:
+        self.password_login()
+        for enabled in [True, False]:
+            Domain.objects.update(passkeys_enabled=enabled)
+            with self.subTest(enabled=enabled), CaptureQueriesContext(connection) as queries:
+                self.get_dashboard()
+            self.assertEqual(1, sum('FROM "passkeys_webauthncredential"' in q["sql"] for q in queries))
+
+    def test_shows_whether_a_passkey_is_synced(self) -> None:
+        self.password_login()
+        passkey = self.register(SoftAuthenticator(f"https://{HOST}", synced=True))
+        response = self.get_dashboard()
+        self.assertContains(response, "Synced passkey")
+        self.assertNotContains(response, "isn't synced to other devices")
+
+        WebAuthnCredential.objects.filter(pk=passkey.pk).update(backup_state=False)
+        response = self.get_dashboard()
+        self.assertContains(response, "Can be synced, but isn't yet")
+        self.assertContains(response, "isn't synced to other devices")
+
+    def test_deleting_a_subusers_passkey_needs_confirmation_without_the_tab(self) -> None:
+        self.make_subuser(self.owner_alias, "shop")
+        self.password_login("jonas-shop@example.com", "subsecret")
+        self.register(password="subsecret")
+        self.password_login()
+        Domain.objects.update(passkeys_enabled=False)
+        response = self.get_dashboard(tab="logins")
+        self.assertNotContains(response, 'data-dashboard-tab="passkeys"')
+        self.assertContains(response, 'data-confirm="Delete passkey')
+        self.assertContains(response, "js/passkeys.js", count=1)
 
     def test_subusers_have_their_own_passkeys(self) -> None:
         sub = self.make_subuser(self.owner_alias, "shop")
