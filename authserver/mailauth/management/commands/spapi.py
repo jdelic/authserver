@@ -399,7 +399,7 @@ class Command(BaseCommand):
         )
         revoke_sp = subparsers.add_parser("revoke", help="Revoke access to the stored procedure API from a database "
                                                          "user")
-        revoke_sp.add_argument("user", nargs="+", action="append", default=[],
+        revoke_sp.add_argument("user", nargs="+",
                                help="The names of the database users to revoke access from")
         check_sp = subparsers.add_parser("check", help="Check whether the spapi is installed or a user as access")
         check_sp_g = check_sp.add_mutually_exclusive_group(required=True)
