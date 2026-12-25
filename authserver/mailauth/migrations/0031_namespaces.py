@@ -3,9 +3,9 @@ Dashext namespaces and sub-users.
 
 Adds ``MNUser.namespace_alias``, links existing dashext logins to their namespace where that is
 unambiguous (creating a missing base alias as a blacklisted *reserved* alias) and adds the
-``emailalias_user_list_or_reserved`` and ``emailalias_unique_ignoring_case`` constraints. Every other row that violates the namespace rules
-makes the migration fail with a list of the rows and how to fix them. The migration is atomic: on failure
-the database is left exactly as before.
+``emailalias_user_list_or_reserved`` and ``emailalias_unique_ignoring_case`` constraints. Every other row that
+violates the namespace rules makes the migration fail with a list of the rows and how to fix them. The migration
+is atomic: on failure the database is left exactly as before.
 
 ``manage.py namespaces check --pre-upgrade`` runs ``analyze()`` from this module against the pre-migration
 schema, so the pre-upgrade check and the migration always agree.
@@ -30,6 +30,9 @@ class AliasRow(NamedTuple):
     user_id: Any
     forward_to_id: Optional[int]
     blacklisted: bool
+    # UPPER(mailprefix) as computed by the database. Prefixes are compared by this value, because Python and
+    # PostgreSQL don't agree on upper/lower case for all characters and the unique index uses UPPER().
+    key: str
 
 
 class UserRow(NamedTuple):
@@ -88,10 +91,10 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
     users_by_id = {u.uuid: u for u in users}
     alias_count = Counter(a.user_id for a in aliases if a.user_id is not None)
     # upper/lower case is ignored in mail prefixes
-    by_key = {(a.mailprefix.lower(), a.domain_id): a for a in aliases}
+    by_key = {(a.key, a.domain_id): a for a in aliases}
     spellings = defaultdict(list)  # type: Dict[Tuple[str, int], List[AliasRow]]
     for a in aliases:
-        spellings[(a.mailprefix.lower(), a.domain_id)].append(a)
+        spellings[(a.key, a.domain_id)].append(a)
 
     reserved_kept = []  # type: List[AliasRow]
     links = []  # type: List[Tuple[AliasRow, AliasRow]]
@@ -119,9 +122,10 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
 
     for alias in sorted(aliases, key=lambda a: (a.domain_name, a.mailprefix)):
         base_prefix, ext = _split(alias.mailprefix)
+        base_key = (_split(alias.key)[0], alias.domain_id)
         address = _address(alias)
 
-        duplicates = [a for a in spellings[(alias.mailprefix.lower(), alias.domain_id)] if a.id != alias.id]
+        duplicates = [a for a in spellings[(alias.key, alias.domain_id)] if a.id != alias.id]
         if duplicates:
             blocking.append(BlockingRow(
                 address, "g", "it differs from %s only in upper/lower case" %
@@ -134,6 +138,14 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
             blocking.append(BlockingRow(
                 address, "e", "'+' in the mail prefix (mail routing cuts at '+', the alias never receives mail)",
                 "delete the alias or rename it without '+'"))
+            continue
+
+        if alias.user_id is not None and alias.forward_to_id is not None:
+            user = users_by_id.get(alias.user_id)
+            blocking.append(BlockingRow(
+                address, "h", "the alias has both a user (%s) and a mailing list" % (
+                    user.identifier if user else alias.user_id),
+                "assign it to either the user or the mailing list"))
             continue
 
         if ext is None:
@@ -164,9 +176,9 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
                 "delete the alias or assign it to the owner of %s@%s" % (base_prefix, alias.domain_name)))
             continue
 
-        base = by_key.get((base_prefix.lower(), alias.domain_id))
+        base = by_key.get(base_key)
         if base is None:
-            missing_bases[(base_prefix.lower(), alias.domain_id)].append(alias)
+            missing_bases[base_key].append(alias)
             continue
 
         base_address = _address(base)
@@ -205,8 +217,8 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
                 result[1]))
 
     reserved_bases = []  # type: List[ReservedBase]
-    for (base_prefix, domain_id), members in sorted(missing_bases.items(),
-                                                    key=lambda i: (i[1][0].domain_name, i[0][0])):
+    for (_, domain_id), members in sorted(missing_bases.items(), key=lambda i: (i[1][0].domain_name, i[0][0])):
+        base_prefix = _split(members[0].mailprefix)[0].lower()
         owner_fix = "create %s@%s for the user who should own this namespace and give the alias to them" % (
             base_prefix, members[0].domain_name)
         problems = [(m, subuser_candidate_problem(m, owner_fix)) for m in members]
@@ -298,6 +310,7 @@ def format_plan(plan: NamespacePlan, users: List[UserRow], grants: Dict[Any, Gra
         lines.append("Link sub-user %s to namespace %s (its mail credentials will open the mailbox of %s)" % (
             describe(alias), _address(base), owner))
         lines.append("  - can only log in while %s is active" % owner)
+        lines.append("  - %s can reset its password, change its permissions, deactivate and delete it" % owner)
         none = Grants({}, {})
         lines += _format_lost_grants(grants.get(alias.user_id, none), grants.get(base.user_id, none))
     for alias in plan.reserved_kept:
@@ -310,9 +323,9 @@ def _rows(apps: Any) -> Tuple[List[AliasRow], List[UserRow]]:
     MNUser = apps.get_model("mailauth", "MNUser")
     aliases = [
         AliasRow(a["id"], a["mailprefix"], a["domain_id"], a["domain__name"], a["user_id"], a["forward_to_id"],
-                 a["blacklisted"])
-        for a in EmailAlias.objects.values("id", "mailprefix", "domain_id", "domain__name", "user_id",
-                                           "forward_to_id", "blacklisted")
+                 a["blacklisted"], a["key"])
+        for a in EmailAlias.objects.annotate(key=django.db.models.functions.text.Upper("mailprefix")).values(
+            "id", "mailprefix", "domain_id", "domain__name", "user_id", "forward_to_id", "blacklisted", "key")
     ]
     users = [
         UserRow(u["uuid"], u["identifier"], u["is_staff"], u["is_superuser"], u["delivery_mailbox_id"])
@@ -349,17 +362,11 @@ def forwards(apps: Any, schema_editor: Any) -> None:
 
 
 def backwards(apps: Any, schema_editor: Any) -> None:
-    EmailAlias = apps.get_model("mailauth", "EmailAlias")
     MNUser = apps.get_model("mailauth", "MNUser")
 
-    # the reserved aliases created by the forward step are exactly the reserved aliases with sub-users
-    reserved_ids = list(
-        EmailAlias.objects.filter(user__isnull=True, forward_to__isnull=True, namespace_members__isnull=False)
-        .values_list("id", flat=True).distinct()
-    )
-    # clear the links first, deleting a namespace alias would delete its sub-users
+    # Reserved aliases are kept: the ones created by the forward step can't be told apart from the ones that
+    # existed before, and they are harmless in the old version (they block an address that nobody receives).
     MNUser.objects.filter(namespace_alias__isnull=False).update(namespace_alias=None)
-    EmailAlias.objects.filter(id__in=reserved_ids).delete()
 
     schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
     schema_editor.execute("SET CONSTRAINTS ALL DEFERRED")

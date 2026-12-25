@@ -37,7 +37,7 @@ class Command(BaseCommand):
         with connection.cursor() as cur:
             cur.execute("""
                 SELECT "alias".id, "alias".mailprefix, "alias".domain_id, "domain".name, "alias".user_id,
-                       "alias".forward_to_id, "alias".blacklisted
+                       "alias".forward_to_id, "alias".blacklisted, UPPER("alias".mailprefix)
                 FROM mailauth_emailalias AS "alias" JOIN mailauth_domain AS "domain" ON "domain".id="alias".domain_id
             """)
             aliases = [_namespace_migration.AliasRow(*row) for row in cur.fetchall()]

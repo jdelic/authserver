@@ -105,6 +105,7 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
         self.assertIn("Create reserved alias ci@example.com", out)
         self.assertIn("Link sub-user jonas-failsafe@example.com (user jonas-failsafe) to namespace jonas@example.com "
                       "(its mail credentials will open the mailbox of jonas)", out)
+        self.assertIn("jonas can reset its password, change its permissions, deactivate and delete it", out)
 
         migration_out = StringIO()
         with redirect_stdout(migration_out):
@@ -158,8 +159,9 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
         # reverse
         self.migrate(MIGRATE_FROM)
         self.assertEqual((False, False), self.schema_has_namespaces())
-        self.assertFalse(self.EmailAlias.objects.filter(mailprefix__in=["ci", "nomad"]).exists())
-        self.assertTrue(self.EmailAlias.objects.filter(mailprefix="blocked").exists())
+        # reserved aliases are kept, no matter who created them
+        self.assertEqual(3, self.EmailAlias.objects.filter(mailprefix__in=["ci", "nomad", "blocked"],
+                                                           blacklisted=True, user=None).count())
         self.assertEqual(
             {"ci-reg-1", "ci-reg-2", "nomad-deploy", "jonas-failsafe", "jonas", "bob"},
             set(self.MNUser.objects.values_list("identifier", flat=True)),
@@ -167,7 +169,7 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
         self.assertEqual(routing_before, self.resolve_all(addresses))
 
     def test_links_subusers_to_an_existing_reserved_alias(self) -> None:
-        self.EmailAlias.objects.create(mailprefix="ci", domain=self.domain, blacklisted=True)
+        existing = self.EmailAlias.objects.create(mailprefix="ci", domain=self.domain, blacklisted=True)
         ci1 = self.user("ci-reg-1", "ci-reg-1")
 
         code, out, err = self.run_pre_upgrade_check()
@@ -181,8 +183,31 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
         self.assertTrue(base.is_reserved)
         self.assertEqual([ci1.pk], list(base.namespace_members.values_list("pk", flat=True)))
 
-        # tearDown cleans up with the pre-migration models
+        # the alias existed before, so it survives the way back
         self.migrate(MIGRATE_FROM)
+        self.assertTrue(self.EmailAlias.objects.get(pk=existing.pk).blacklisted)
+
+    def assert_blocked(self, *messages: str) -> None:
+        code, _, err = self.run_pre_upgrade_check()
+        self.assertEqual(1, code)
+        with self.assertRaises(RuntimeError) as cm:
+            self.migrate(MIGRATE_TO)
+        for message in messages:
+            self.assertIn(message, err)
+            self.assertIn(message, str(cm.exception))
+        self.assertEqual((False, False), self.schema_has_namespaces())
+
+    def test_alias_with_user_and_mailing_list_is_blocking(self) -> None:
+        self.user("jonas", "jonas")
+        mailing_list = self.MailingList.objects.create(name="list", addresses=["a@example.org"])
+        self.EmailAlias.objects.update(forward_to=mailing_list)
+        self.assert_blocked("jonas@example.com (case h): the alias has both a user (jonas) and a mailing list")
+
+    def test_case_is_compared_like_the_database_does(self) -> None:
+        # both are the same letter in upper case, but Python's lower() keeps them apart
+        self.user("a", "\u03c3")
+        self.user("b", "\u03c2")
+        self.assert_blocked("\u03c3@example.com (case g)", "\u03c2@example.com (case g)")
 
     def test_namespaces_ignore_case(self) -> None:
         self.user("jonas", "jonas")

@@ -495,7 +495,9 @@ For **main users** (non-staff):
   goes through a confirmation page listing everything that will be deleted
   (sub-users and their passkeys/service users). Use
   ``django.contrib.admin.utils.NestedObjects`` or an explicit query to
-  build the list. Without confirmation, nothing is deleted.
+  build the list. Without confirmation, nothing is deleted. If something
+  was added to the list since it was shown, it has to be confirmed again.
+  ``emailalias remove`` works the same way.
 * Editing a base alias with sub-users (prefix/domain change) is rejected by
   ``EmailAlias.clean`` (rule 5); show the error.
 
@@ -545,7 +547,10 @@ c) dashext alias owned by the base owner itself (valid owner alias,
 d) dashext alias that is a mailing list;
 e) ``+`` in prefix;
 f) alias with neither ``user`` nor ``forward_to`` (invalid today, only
-   possible through raw SQL or bulk updates).
+   possible through raw SQL or bulk updates);
+g) aliases that differ only in upper/lower case;
+h) alias with both ``user`` and ``forward_to`` (like f, only possible
+   through raw SQL or bulk updates).
 
 **Migration** (one ``mailauth`` migration, ``atomic=True``; PostgreSQL DDL
 is transactional, so a failure leaves the database exactly as before):
@@ -572,13 +577,14 @@ is transactional, so a failure leaves the database exactly as before):
      ``jonas@maurus.net``.)
    - **g: aliases that differ only in case** → blocking. Namespace matching
      ignores case, and the ``emailalias_unique_ignoring_case`` constraint
-     rejects such aliases from this release on.
+     rejects such aliases from this release on. Prefixes are compared by
+     the database's ``UPPER()``, exactly like the constraint does.
    - **c** → nothing to do; it is a valid owner alias — unless it is the
      owner's ``delivery_mailbox`` (blocking, see below).
    - **f with** ``blacklisted=True`` and a base prefix → nothing to do; it
      is now a valid reserved alias.
    - **Everything else** (a/b rows not meeting the conditions, c that is
-     the delivery mailbox, d, e, f not blacklisted) is collected. If the collection
+     the delivery mailbox, d, e, f not blacklisted, h) is collected. If the collection
      is non-empty, raise an exception whose message lists every row with
      its case and the fix, which is always possible **with the currently
      installed version** (admin or ``emailalias`` command):
@@ -590,19 +596,21 @@ is transactional, so a failure leaves the database exactly as before):
      - e: delete or rename the alias (mail to it is undeliverable today);
      - a/b with several aliases or staff: move the extra aliases away or
        use a non-staff user;
-     - f: assign a user or mailing list, set "Block email", or delete.
+     - f: assign a user or mailing list, set "Block email", or delete;
+     - h: assign the alias to either the user or the mailing list.
 
    - Print a summary of reserved aliases created and users linked, naming
      for each linked user whose mailbox its mail credentials will open
      after the migration (the owner's, §6; none for reserved aliases).
    - For each user linked to an owner, also list the permissions and groups it
-     loses because the owner doesn't have them, by name and id.
+     loses because the owner doesn't have them, by name and id, and that the
+     owner can now manage (reset, deactivate, delete) the login.
 3. ``AddConstraint`` ``emailalias_user_list_or_reserved`` and
    ``emailalias_unique_ignoring_case``.
 
-Reverse: remove the constraint, clear ``namespace_alias``, delete the
-reserved aliases the forward step created (they are exactly the reserved
-aliases that have ``namespace_members``), remove the field.
+Reverse: remove the constraints, clear ``namespace_alias``, remove the field.
+All reserved aliases are kept: the ones the forward step created can't be told
+apart from the ones that existed before, and they don't change mail routing.
 
 **Pre-upgrade check.** If code is deployed before ``migrate`` succeeds, the
 new code runs against the old schema. So find blocking rows first:
@@ -685,7 +693,7 @@ remediation is an ordinary admin edit.
    spapi variants (owner's mailbox, or ``NULL`` for reserved aliases, §6),
    and ``authserver_resolve_alias`` returns the
    same result for every fixture address as before. Reverse migration
-   restores the original rows.
+   keeps the original rows and all reserved aliases.
 10. Reserved aliases: self-service cannot create them; mail to them and
     their namespace is rejected; their sub-users log in to the web/OIDC
     and Docker registry and get spapi rows with ``primary_alias`` ``NULL``.
