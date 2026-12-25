@@ -1,6 +1,6 @@
 import re
 import uuid
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from django import forms
@@ -13,7 +13,7 @@ from django.utils.translation import gettext_lazy as _
 
 from mailauth import namespaces
 from mailauth.forms import generate_password
-from mailauth.models import Domain, EmailAlias, MailingList, MNApplicationPermission, MNGroup, MNServiceUser, MNUser
+from mailauth.models import Domain, EmailAlias, MailingList, MNApplicationPermission, MNServiceUser, MNUser
 
 
 FORM_CONTROL_CLASSES = "form-control"
@@ -349,14 +349,20 @@ class SubUserEditForm(ModelErrorsAsNonFieldErrorsMixin, forms.ModelForm):
         self.fields["app_groups"].help_text = "You can grant groups you are a member of."
         add_form_control_style(self.fields["fullname"])
 
+    def _save_m2m(self) -> None:
+        # only touch grants the owner can see and change
+        for relation, allowed, selected in [
+            (self.instance.app_permissions, self.allowed_permissions, self.cleaned_data["app_permissions"]),
+            (self.instance.app_groups, self.allowed_groups, self.cleaned_data["app_groups"]),
+        ]:
+            relation.remove(*(set(allowed) - set(selected)))
+            relation.add(*selected)
+
     def save(self, commit: bool = True) -> MNUser:
         user = super().save(commit=False)
-        user.save()
-        # keep grants the owner can't see or change
-        allowed_permissions = set(self.allowed_permissions)  # type: Set[MNApplicationPermission]
-        allowed_groups = set(self.allowed_groups)  # type: Set[MNGroup]
-        kept_permissions = set(user.app_permissions.all()) - allowed_permissions
-        kept_groups = set(user.app_groups.all()) - allowed_groups
-        user.app_permissions.set(kept_permissions | set(self.cleaned_data["app_permissions"]))
-        user.app_groups.set(kept_groups | set(self.cleaned_data["app_groups"]))
+        if commit:
+            with transaction.atomic():
+                # never write back the password or active flag, they may have changed since the user was loaded
+                user.save(update_fields=["fullname"])
+                self._save_m2m()
         return user

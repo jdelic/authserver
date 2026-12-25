@@ -3,12 +3,13 @@ import json
 import sys
 from typing import Any, Dict, List, Optional
 
+from django.contrib.admin.utils import NestedObjects
 from django.core.management.base import BaseCommand, CommandParser
 from django.core.exceptions import ValidationError
-from django.db import DatabaseError, transaction
+from django.db import DatabaseError, router, transaction
 from django.db.models import Q
 
-from mailauth import models
+from mailauth import models, namespaces
 from mailauth.management.commands._common import table_left_format_str
 from mailauth.management.commands._mgmt_helpers import (
     ask_for_confirmation,
@@ -323,24 +324,59 @@ class Command(BaseCommand):
 
         self.stderr.write(self.style.SUCCESS("Edited %s alias(es)." % len(aliases)))
 
+    def _get_dependents(self, aliases: List[models.EmailAlias]) -> List[str]:
+        """
+        Describes everything that is deleted along with ``aliases``: users whose delivery mailbox is deleted,
+        sub-users, their service users and aliases, and the owner aliases in deleted namespaces.
+        """
+        collector = NestedObjects(using=router.db_for_write(models.EmailAlias))
+        collector.collect(aliases)
+        # owner aliases are deleted by a signal handler, so the collector doesn't see them
+        for alias in list(collector.data.get(models.EmailAlias, [])):
+            if alias.user_id is not None and namespaces.is_base_prefix(alias.mailprefix):
+                collector.collect(list(namespaces.owner_aliases(alias)))
+
+        selected = {a.pk for a in aliases}
+        return (
+            sorted("login %s" % u.identifier for u in collector.data.get(models.MNUser, [])) +
+            sorted("service user %s" % s.username for s in collector.data.get(models.MNServiceUser, [])) +
+            sorted("alias %s" % a.address for a in collector.data.get(models.EmailAlias, []) if a.pk not in selected)
+        )
+
     def _remove(self, **options: Any) -> None:
         aliases = self._select_aliases(require_selector=True, **options)
         if not aliases:
             self.stderr.write("No matching aliases found.")
             sys.exit(1)
 
+        dependents = self._get_dependents(aliases)
         if not options["approved"]:
             self._render_aliases(aliases, "table")
+            if dependents:
+                print("\nThis also deletes:")
+                for dependent in dependents:
+                    print("  - %s" % dependent)
             if not ask_for_confirmation("Delete %s aliases? [y/N]" % len(aliases), default=False):
                 sys.exit(1)
 
         try:
-            deleted_count, _ = models.EmailAlias.objects.filter(pk__in=[a.pk for a in aliases]).delete()
+            with transaction.atomic():
+                # the lock keeps new sub-users out of the namespaces until the aliases are deleted
+                selected = models.EmailAlias.objects.filter(pk__in=[a.pk for a in aliases])
+                locked = list(selected.select_for_update())
+                current = self._get_dependents(locked)
+                if not options["approved"] and not set(current) <= set(dependents):
+                    self.stderr.write("Nothing was deleted: the list of affected logins and aliases has changed. "
+                                      "Please run the command again.")
+                    sys.exit(1)
+                selected.delete()
         except DatabaseError as exc:
             self.stderr.write("Error while deleting aliases: %s" % str(exc))
             sys.exit(1)
 
-        self.stderr.write(self.style.SUCCESS("Deleted %s alias row(s)." % deleted_count))
+        self.stderr.write(self.style.SUCCESS("Deleted %s alias(es)." % len(locked)))
+        if current:
+            self.stderr.write("Also deleted: %s" % ", ".join(current))
 
     def _blacklist(self, aliases: List[str], create_missing: bool = False, user: str = None,
                    mailing_list: str = None, **kwargs: Any) -> None:

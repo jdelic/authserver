@@ -130,3 +130,10 @@ def namespace_aliases(base: "EmailAlias") -> "QuerySet[EmailAlias]":
         mailprefix__istartswith=base.mailprefix + DASHEXT_SEPARATOR,
     )
 
+
+def owner_aliases(base: "EmailAlias") -> "QuerySet[EmailAlias]":
+    """
+    The owner's own aliases in the namespace of ``base``. They are deleted together with ``base``, except for a
+    delivery mailbox (deleting it would delete its user).
+    """
+    return namespace_aliases(base).filter(user_id=base.user_id, mnuser__isnull=True)

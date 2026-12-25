@@ -776,3 +776,44 @@ class NamespacesCommandTests(NamespaceFixtureMixin, TestCase):
             call_command("user", "edit", "bob", "--set-namespace", "jonas@example.com")
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             call_command("emailalias", "create", "jonas-bob@example.com", "-u", "bob")
+
+
+class EmailAliasRemoveCommandTests(NamespaceFixtureMixin, TestCase):
+    def setUp(self) -> None:
+        self.create_fixtures()
+        self.sub = self.make_subuser(self.info_alias, "x")
+        models.MNServiceUser.objects.create(user=self.sub, username="svc-info-x")
+        self.news = self.make_owner_alias("news", base=self.info_alias)
+
+    def remove(self, confirm: Any) -> Tuple[str, str]:
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), mock.patch("mailauth.management.commands.emailalias.ask_for_confirmation",
+                                              side_effect=confirm):
+            try:
+                call_command("emailalias", "remove", "info@example.com", stderr=err)
+            except SystemExit:
+                pass
+        return out.getvalue(), err.getvalue()
+
+    def test_lists_everything_that_is_deleted(self) -> None:
+        dependents = ["login info-x@example.com", "service user svc-info-x", "alias info-news@example.com",
+                      "alias info-x@example.com"]
+        out, _ = self.remove(lambda *args, **kwargs: False)
+        for dependent in dependents:
+            self.assertIn("  - %s\n" % dependent, out)
+        self.assertTrue(models.EmailAlias.objects.filter(pk=self.info_alias.pk).exists())
+
+        _, err = self.remove(lambda *args, **kwargs: True)
+        self.assertIn("Deleted 1 alias(es).", err)
+        self.assertIn("Also deleted: %s" % ", ".join(dependents), err)
+        self.assertFalse(models.EmailAlias.objects.filter(pk__in=[self.info_alias.pk, self.news.pk]).exists())
+        self.assertFalse(models.MNUser.objects.filter(pk=self.sub.pk).exists())
+
+    def test_deletes_nothing_if_the_list_changed_before_the_confirmation(self) -> None:
+        def confirm(*args: Any, **kwargs: Any) -> bool:
+            self.make_subuser(self.info_alias, "late")
+            return True
+
+        _, err = self.remove(confirm)
+        self.assertIn("Nothing was deleted", err)
+        self.assertEqual(2, models.MNUser.objects.filter(namespace_alias=self.info_alias).count())

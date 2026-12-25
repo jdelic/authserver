@@ -7,6 +7,7 @@ from django.urls import reverse
 from django.utils.html import escape
 
 from authserver import selfservice_views
+from authserver.selfservice_forms import SubUserEditForm
 from authserver.selfservice_views import DASHBOARD_TAB_SUBUSERS
 from mailauth import models
 from mailauth.tests.test_namespaces import NamespaceFixtureMixin
@@ -198,8 +199,19 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
         self.assertContains(response, "info-news@example.com")
         self.assertTrue(models.EmailAlias.objects.filter(pk=self.info_alias.pk).exists())
 
+        # a login created after the page was shown needs a new confirmation
+        confirmed = response.context["namespaces"][0].confirmation_keys
+        late = self.make_subuser(self.info_alias, "late")
+        response = self.client.post(url, {"confirmed": confirmed})
+        self.assertEqual(200, response.status_code)
+        self.assertContains(response, "the list has changed")
+        self.assertContains(response, "info-late@example.com")
+        self.assertEqual(2, models.MNUser.objects.filter(pk__in=[sub.pk, late.pk]).count())
 
-        response = self.client.post(url, {"confirm": "yes"})
+        confirmed = response.context["namespaces"][0].confirmation_keys
+        for key in confirmed:
+            self.assertContains(response, 'name="confirmed" value="%s"' % key)
+        response = self.client.post(url, {"confirmed": confirmed})
         self.assertEqual(302, response.status_code)
         self.assertFalse(models.EmailAlias.objects.filter(pk=self.info_alias.pk).exists())
         self.assertFalse(models.MNUser.objects.filter(pk=sub.pk).exists())
@@ -226,7 +238,14 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
         self.assertEqual(4, models.EmailAlias.objects.filter(pk__in=alias_ids).count())
         self.assertTrue(models.MNUser.objects.filter(pk=sub.pk).exists())
 
-        response = self.client.post(url, {"action": "delete", "alias_ids": alias_ids, "confirm": "yes"},
+        confirmed = response.context["namespaces"][0].confirmation_keys
+        late = self.make_subuser(self.info_alias, "late")
+        response = self.client.post(url, {"action": "delete", "alias_ids": alias_ids, "confirmed": confirmed})
+        self.assertContains(response, "the list has changed")
+        self.assertEqual(4, models.EmailAlias.objects.filter(pk__in=alias_ids).count())
+        late.delete()
+
+        response = self.client.post(url, {"action": "delete", "alias_ids": alias_ids, "confirmed": confirmed},
                                     follow=True)
         self.assertContains(response, "Deleted 3 aliases.")
         self.assertContains(response, "Also deleted 1 login in their namespaces.")
@@ -234,6 +253,37 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
         self.assertEqual([self.owner_alias.pk], list(models.EmailAlias.objects.filter(pk__in=alias_ids)
                                                       .values_list("pk", flat=True)))
         self.assertFalse(models.MNUser.objects.filter(pk=sub.pk).exists())
+
+    def test_edit_keeps_concurrent_password_reset_and_deactivation(self) -> None:
+        sub = self.make_subuser(self.info_alias, "x")
+        form = SubUserEditForm(self.owner, {"fullname": "New name", "app_permissions": [self.perm_mine.pk]},
+                               instance=models.MNUser.objects.get(pk=sub.pk))
+        self.assertTrue(form.is_valid(), form.errors)
+
+        sub.set_password("changed")
+        sub.is_active = False
+        sub.save()
+        form.save()
+
+        sub = models.MNUser.objects.get(pk=sub.pk)
+        self.assertEqual("New name", sub.fullname)
+        self.assertEqual([self.perm_mine], list(sub.app_permissions.all()))
+        self.assertFalse(sub.is_active)
+        self.assertTrue(sub.check_password("changed"))
+
+    def test_edit_saves_everything_or_nothing(self) -> None:
+        sub = self.make_subuser(self.info_alias, "x")
+        form = SubUserEditForm(self.owner, {"fullname": "New name", "app_permissions": [self.perm_mine.pk],
+                                            "app_groups": [self.group_mine.pk]},
+                               instance=models.MNUser.objects.get(pk=sub.pk))
+        self.assertTrue(form.is_valid(), form.errors)
+        form.cleaned_data["app_groups"] = [object()]
+        with self.assertRaises(TypeError):
+            form.save()
+
+        sub.refresh_from_db()
+        self.assertEqual("Sub x", sub.fullname)
+        self.assertFalse(sub.app_permissions.exists())
 
     def test_bulk_deleting_aliases_without_namespace_content_needs_no_confirmation(self) -> None:
         shop = models.EmailAlias.objects.create(mailprefix="shop", domain=self.domain, user=self.owner)

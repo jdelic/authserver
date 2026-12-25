@@ -299,10 +299,25 @@ class NamespaceDeletion:
     subusers: list[MNUser]
     owner_aliases: list[EmailAlias]
 
+    @property
+    def confirmation_keys(self) -> list[str]:
+        """
+        Identifies everything that is deleted along with the alias. The confirmation page sends these back, so
+        nothing is deleted that the user hasn't seen.
+        """
+        keys = [f"alias:{owner_alias.pk}" for owner_alias in self.owner_aliases]
+        for subuser in self.subusers:
+            keys.append(f"login:{subuser.pk}")
+            keys += [f"service-user:{service_user.pk}" for service_user in subuser.mnserviceuser_set.all()]
+        return keys
+
 
 class EmailAliasActionMixin(SelfServiceAccessMixin):
-    def get_owned_alias(self, alias_id: int, request: HttpRequest) -> EmailAlias:
-        return get_object_or_404(EmailAlias.objects.select_related("domain"), pk=alias_id, user=request.user)
+    def get_owned_alias(self, alias_id: int, request: HttpRequest, lock: bool = False) -> EmailAlias:
+        aliases = EmailAlias.objects.select_related("domain")
+        if lock:
+            aliases = aliases.select_for_update(of=("self",))
+        return get_object_or_404(aliases, pk=alias_id, user=request.user)
 
     def get_namespace_dependents(self, alias: EmailAlias) -> tuple[list[MNUser], list[EmailAlias]]:
         """
@@ -315,10 +330,13 @@ class EmailAliasActionMixin(SelfServiceAccessMixin):
             .prefetch_related("mnserviceuser_set").order_by("identifier")
         )
         owner_aliases = list(
-            namespaces.namespace_aliases(alias).filter(user_id=alias.user_id).select_related("domain")
-            .order_by("mailprefix")
+            namespaces.owner_aliases(alias).select_related("domain").order_by("mailprefix")
         )
         return subusers, owner_aliases
+
+    def is_confirmed(self, request: HttpRequest, deletions: list[NamespaceDeletion]) -> bool:
+        needed = {key for deletion in deletions for key in deletion.confirmation_keys}
+        return needed <= set(request.POST.getlist("confirmed"))
 
 
 class EmailAliasBlockToggleView(EmailAliasActionMixin, View):
@@ -336,18 +354,21 @@ class EmailAliasBlockToggleView(EmailAliasActionMixin, View):
 class EmailAliasDeleteView(EmailAliasActionMixin, View):
     template_name = "selfservice/alias_delete_confirm.html"
 
+    @transaction.atomic
     def post(self, request: HttpRequest, alias_id: int) -> HttpResponse:
-        alias = self.get_owned_alias(alias_id, request)
+        # the lock keeps new sub-users out of the namespace until the alias is deleted
+        alias = self.get_owned_alias(alias_id, request, lock=True)
         if request.user.delivery_mailbox_id == alias.id:
             messages.error(request, "You cannot delete your primary delivery alias.")
             return redirect(get_dashboard_url(DASHBOARD_TAB_ALIASES))
         alias_address = f"{alias.mailprefix}@{alias.domain.name}"
 
-        subusers, owner_aliases = self.get_namespace_dependents(alias)
-        if (subusers or owner_aliases) and request.POST.get("confirm") != "yes":
+        deletion = NamespaceDeletion(alias, *self.get_namespace_dependents(alias))
+        if not self.is_confirmed(request, [deletion]):
             return render(request, self.template_name, {
                 "title": f"Delete {alias_address}?",
-                "namespaces": [NamespaceDeletion(alias, subusers, owner_aliases)],
+                "changed": "confirmed" in request.POST,
+                "namespaces": [deletion],
                 "other_aliases": [],
                 "form_action": request.path,
             })
@@ -358,6 +379,7 @@ class EmailAliasDeleteView(EmailAliasActionMixin, View):
 
 
 class EmailAliasBulkActionView(EmailAliasActionMixin, View):
+    @transaction.atomic
     def post(self, request: HttpRequest) -> HttpResponse:
         action = request.POST.get("action", "")
         alias_ids: list[int] = []
@@ -379,6 +401,7 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
 
         aliases = list(
             EmailAlias.objects.select_related("domain")
+            .select_for_update(of=("self",))
             .filter(user=request.user, pk__in=alias_ids)
             .order_by("domain__name", "mailprefix")
         )
@@ -413,9 +436,10 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
         other_aliases = [alias for alias in aliases
                          if alias.id not in namespace_alias_ids and alias.id not in cascaded_alias_ids]
 
-        if namespace_deletions and request.POST.get("confirm") != "yes":
+        if not self.is_confirmed(request, namespace_deletions):
             return render(request, EmailAliasDeleteView.template_name, {
                 "title": f"Delete {len(aliases)} alias{'es' if len(aliases) != 1 else ''}?",
+                "changed": "confirmed" in request.POST,
                 "namespaces": namespace_deletions,
                 "other_aliases": other_aliases,
                 "form_action": request.path,
@@ -425,11 +449,10 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
         selected_ids = {alias.id for alias in aliases}
         cascaded_logins = sum(len(entry.subusers) for entry in namespace_deletions)
         cascaded_aliases = len(cascaded_alias_ids - selected_ids)
-        with transaction.atomic():
-            for entry in namespace_deletions:
-                entry.alias.delete()
-            for alias in other_aliases:
-                alias.delete()
+        for entry in namespace_deletions:
+            entry.alias.delete()
+        for alias in other_aliases:
+            alias.delete()
 
         if aliases:
             messages.success(request, f"Deleted {len(aliases)} alias{'es' if len(aliases) != 1 else ''}.")
