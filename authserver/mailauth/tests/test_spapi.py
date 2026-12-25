@@ -129,17 +129,17 @@ class SPAPIInstallTests(TestCase):
             self.assertFalse(self.can_execute("pg_signal_backend", function), function)
         # only used by the other functions
         self.assertFalse(self.can_execute("pg_monitor", "authserver_get_alias(varchar, varchar)"))
-        self.assertNotIn("every database user", self.run_spapi("check", "--grant", "pg_monitor"))
 
-    def test_check_reports_access_that_install_removes(self) -> None:
+    def test_check_only_accepts_granted_users(self) -> None:
         self.run_spapi("install")
         with connection.cursor() as cursor:
             for function in Command.spapi_signatures:
                 cursor.execute("GRANT EXECUTE ON FUNCTION %s TO PUBLIC" % function)
-        self.assertIn("run 'spapi grant pg_monitor' first", self.run_spapi("check", "--grant", "pg_monitor"))
+        with self.assertRaises(SystemExit):
+            self.run_spapi("check", "--grant", "pg_monitor")
 
         self.run_spapi("grant", "pg_monitor")
-        self.assertNotIn("every database user", self.run_spapi("check", "--grant", "pg_monitor"))
+        self.assertIn("User pg_monitor has access", self.run_spapi("check", "--grant", "pg_monitor"))
         self.run_spapi("install")
         self.assertTrue(self.can_execute("pg_monitor"))
         self.assertFalse(self.can_execute("pg_signal_backend"))

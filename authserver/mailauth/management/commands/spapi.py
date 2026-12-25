@@ -2,7 +2,7 @@ import argparse
 
 import sys
 from django.core.management.base import BaseCommand, CommandParser
-from typing import Any, List, Sequence
+from typing import Any, Sequence
 
 from django.db import connection, transaction
 from django.db.backends.utils import CursorWrapper
@@ -21,7 +21,6 @@ class Command(BaseCommand):
 
     @transaction.atomic
     def _install(self, **options: Any) -> None:
-        # Don't DROP the functions before replacing them: that would also drop who may execute them.
         cur = connection.cursor()  # type: CursorWrapper
         cur.execute("""
             CREATE OR REPLACE FUNCTION authserver_get_alias(in_mailprefix varchar, in_domain_name varchar)
@@ -38,7 +37,8 @@ class Command(BaseCommand):
                         "alias".mailprefix=in_mailprefix AND
                         "domain".name=in_domain_name;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_get_alias(varchar, varchar) FROM PUBLIC;
             CREATE OR REPLACE FUNCTION authserver_resolve_alias(email varchar,
                                                                 resolve_to_virtmail boolean DEFAULT FALSE)
                               RETURNS TABLE (alias varchar) AS $$
@@ -139,7 +139,8 @@ class Command(BaseCommand):
                     END IF;
                 END IF;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_resolve_alias(varchar, boolean) FROM PUBLIC;
         """)
         cur.execute("""
             CREATE OR REPLACE FUNCTION authserver_check_user_permission(in_user_id uuid, in_permission varchar)
@@ -170,7 +171,8 @@ class Command(BaseCommand):
                         )
                 );
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_check_user_permission(uuid, varchar) FROM PUBLIC;
             CREATE OR REPLACE FUNCTION authserver_get_credentials(email varchar)
                 RETURNS TABLE (username varchar, password varchar, primary_alias varchar) AS $$
             DECLARE
@@ -237,7 +239,8 @@ class Command(BaseCommand):
                     RETURN;
                 END IF;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_get_credentials(varchar) FROM PUBLIC;
             CREATE OR REPLACE FUNCTION authserver_get_credentials(email varchar, required_permission varchar)
                 RETURNS TABLE (username varchar, password varchar, primary_alias varchar) AS $$
             DECLARE
@@ -309,7 +312,8 @@ class Command(BaseCommand):
                     RETURN;
                 END IF;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_get_credentials(varchar, varchar) FROM PUBLIC;
         """)
         cur.execute("""
             CREATE OR REPLACE FUNCTION authserver_check_domain(domain varchar) RETURNS varchar AS $$
@@ -319,7 +323,8 @@ class Command(BaseCommand):
                 SELECT name INTO ret FROM mailauth_domain WHERE name=domain;
                 RETURN ret;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_check_domain(varchar) FROM PUBLIC;
         """)
         cur.execute("""
             CREATE OR REPLACE FUNCTION authserver_iterate_users()
@@ -339,39 +344,11 @@ class Command(BaseCommand):
                         "domain".redirect_to<>'';
                 RETURN;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_iterate_users() FROM PUBLIC;
         """)
 
-        self._restrict_functions(cur)
         self._report_access()
-
-    def _restrict_functions(self, cur: CursorWrapper) -> None:
-        """
-        The functions run with their owner's rights. So only let database users execute them that have been granted
-        access ("spapi grant"), and always use authserver's own tables, no matter what the caller's search_path is.
-        Includes the functions that are only called by the other functions.
-        """
-        cur.execute("""
-            DO $$
-            DECLARE
-                fn regprocedure;
-                table_schema name;
-            BEGIN
-                SELECT "ns".nspname INTO STRICT table_schema
-                    FROM pg_class AS "table" JOIN pg_namespace AS "ns" ON "ns".oid="table".relnamespace
-                    WHERE "table".oid='mailauth_emailalias'::regclass;
-                FOR fn IN
-                    SELECT "proc".oid FROM pg_proc AS "proc"
-                        WHERE "proc".pronamespace=current_schema()::regnamespace AND
-                              starts_with("proc".proname, 'authserver_') AND "proc".prosecdef
-                LOOP
-                    EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', fn);
-                    -- pg_temp is searched first unless it's listed
-                    EXECUTE format('ALTER FUNCTION %s SET search_path = %I, pg_temp', fn, table_schema);
-                END LOOP;
-            END;
-            $$;
-        """)
 
     def _report_access(self) -> None:
         with connection.cursor() as cur:
@@ -398,25 +375,6 @@ class Command(BaseCommand):
                 "No database user has been granted access to the stored procedure API. Mail servers can't use it until "
                 "you run 'spapi grant <database user>'."))
 
-    def _uses_default_access(self, user: str) -> List[str]:
-        """
-        The functions ``user`` can only execute because everyone can.
-        """
-        with connection.cursor() as cur:
-            cur.execute("""
-                SELECT "proc".oid::regprocedure::text
-                    FROM pg_proc AS "proc"
-                    WHERE "proc".oid=ANY(%s::regprocedure[]) AND
-                          has_function_privilege(%s, "proc".oid, 'execute') AND
-                          NOT pg_has_role(%s, "proc".proowner, 'USAGE') AND
-                          NOT EXISTS(
-                              SELECT 1 FROM aclexplode("proc".proacl) AS "acl"
-                                  WHERE "acl".privilege_type='EXECUTE' AND "acl".grantee<>0 AND
-                                        pg_has_role(%s, "acl".grantee, 'USAGE'))
-                    ORDER BY 1
-            """, [self.spapi_signatures, user, user, user])
-            return [row[0] for row in cur.fetchall()]
-
     def _check_install(self, **options: Any) -> None:
         q = ""
         for ix, sig in enumerate(self.spapi_signatures):
@@ -434,25 +392,22 @@ class Command(BaseCommand):
             self.stderr.write(self.style.ERROR("SPAPI is NOT installed."))
             sys.exit(1)
 
-    def _check_user(self, user: Sequence[str], **options: Any) -> None:
-        q = ""
-        for ix, sig in enumerate(self.spapi_signatures):
-            q += "has_function_privilege('{user}', '{fnsig}', 'execute') AS a{count}{comma}".format(
-                    user=user, fnsig=sig, count=ix, comma="," if ix < len(self.spapi_signatures) - 1 else "")
+    def _check_user(self, user: str, **options: Any) -> None:
+        # has_function_privilege() would also be true if everyone can execute the functions
+        with connection.cursor() as cur:
+            cur.execute("""
+                SELECT bool_and(EXISTS(
+                        SELECT 1 FROM aclexplode(COALESCE("proc".proacl, acldefault('f', "proc".proowner))) AS "acl"
+                            WHERE "acl".privilege_type='EXECUTE' AND "acl".grantee<>0 AND
+                                  pg_has_role(%s, "acl".grantee, 'USAGE')))
+                    FROM pg_proc AS "proc" WHERE "proc".oid=ANY(%s::regprocedure[])
+            """, [user, self.spapi_signatures])
+            has_access = cur.fetchone()[0]
 
-        cur = connection.cursor()  # type: CursorWrapper
-        cur.execute("""
-            SELECT {query}
-        """.format(query=q))
-        res = cur.fetchone()
-        if all(res):
+        if has_access:
             self.stderr.write(self.style.SUCCESS("User {user} has access to the stored procedure API.".format(
                 user=user
             )))
-            if self._uses_default_access(str(user)):
-                self.stderr.write(self.style.WARNING(
-                    "This is only because every database user has access at the moment. 'spapi install' removes that, "
-                    "so run 'spapi grant {user}' first.".format(user=user)))
         else:
             self.stderr.write(self.style.ERROR("User {user} does NOT have access to the stored procedure API.".format(
                 user=user
