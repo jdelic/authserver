@@ -450,6 +450,7 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
 
 class MailingListBaseView(SelfServiceAccessMixin, View):
     template_name = "selfservice/mailing_list_form.html"
+
     def get_owned_user_alias(self, request: HttpRequest, alias_id: int) -> EmailAlias:
         return get_object_or_404(
             EmailAlias.objects.select_related("domain", "forward_to"),
