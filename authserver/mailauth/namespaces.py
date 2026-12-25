@@ -12,12 +12,12 @@ This module is the single source of truth for prefix parsing and namespace looku
 not import it (they carry their own copy of the parsing logic).
 """
 import re
-from typing import Optional, Tuple, Union, TYPE_CHECKING
+from typing import Optional, Tuple, TYPE_CHECKING
 
 from django.db.models import QuerySet
 
 if TYPE_CHECKING:
-    from mailauth.models import Domain, EmailAlias, MNUser
+    from mailauth.models import EmailAlias, MNUser
 
 
 DASHEXT_SEPARATOR = "-"
@@ -51,22 +51,15 @@ def is_dashext_prefix(mailprefix: str) -> bool:
     return DASHEXT_SEPARATOR in mailprefix
 
 
-def _domain_id(domain: Union["Domain", int, None]) -> Optional[int]:
-    if domain is None or isinstance(domain, int):
-        return domain
-    return domain.pk
-
-
-def find_base_alias(mailprefix: str, domain: Union["Domain", int, None],
+def find_base_alias(mailprefix: str, domain_id: Optional[int],
                     exclude_pk: Optional[int] = None) -> Optional["EmailAlias"]:
     """
-    Returns the base alias whose namespace ``mailprefix`` belongs to on ``domain``, or None if the
+    Returns the base alias whose namespace ``mailprefix`` belongs to on the domain, or None if the
     prefix is a base prefix itself or no such base alias exists. Upper/lower case is ignored.
     """
     from mailauth.models import EmailAlias
 
     base_prefix, ext = split_prefix(mailprefix)
-    domain_id = _domain_id(domain)
     if ext is None or domain_id is None:
         return None
 
@@ -83,25 +76,6 @@ def get_base_alias(alias: "EmailAlias") -> Optional["EmailAlias"]:
     alias itself or its base doesn't exist.
     """
     return find_base_alias(alias.mailprefix, alias.domain_id, exclude_pk=alias.pk)
-
-
-def is_in_namespace(alias_or_prefix: Union["EmailAlias", str], domain: Union["Domain", int, None],
-                    owner: "MNUser") -> bool:
-    """
-    Returns True if the dashext address ``alias_or_prefix@domain`` lies in one of ``owner``'s namespaces,
-    i.e. its base alias exists and is owned by ``owner``.
-    """
-    from mailauth.models import EmailAlias
-
-    if isinstance(alias_or_prefix, EmailAlias):
-        mailprefix = alias_or_prefix.mailprefix
-        if domain is None:
-            domain = alias_or_prefix.domain_id
-    else:
-        mailprefix = alias_or_prefix
-
-    base = find_base_alias(mailprefix, domain)
-    return base is not None and base.user_id is not None and base.user_id == owner.pk
 
 
 def owner_base_aliases(owner: "MNUser") -> "QuerySet[EmailAlias]":

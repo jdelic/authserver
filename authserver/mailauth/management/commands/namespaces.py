@@ -18,11 +18,7 @@ class Command(BaseCommand):
     requires_migrations_checks = False
 
     def add_arguments(self, parser: CommandParser) -> None:
-        class SubCommandParser(CommandParser):
-            def __init__(self, **kwargs: Any) -> None:
-                super().__init__(**kwargs)
-
-        subparsers = parser.add_subparsers(dest="scmd", title="subcommands", parser_class=SubCommandParser)
+        subparsers = parser.add_subparsers(dest="scmd", title="subcommands")
         check_sp = subparsers.add_parser(
             "check",
             help="Report aliases and users that violate the namespace rules (exit status 1 if any do)",

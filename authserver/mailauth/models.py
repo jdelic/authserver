@@ -617,10 +617,9 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.Permissi
             raise ValidationError(errors)
 
     def _get_own_app_permissions(self) -> Set[MNApplicationPermission]:
-        user_permissions = set(self.app_permissions.all())
-        for group in self.app_groups.all():
-            user_permissions.update(group.group_permissions.all())
-        return user_permissions
+        return set(MNApplicationPermission.objects.filter(
+            models.Q(user=self) | models.Q(group__user=self)
+        ).distinct())
 
     def get_all_app_permissions(self) -> Set[MNApplicationPermission]:
         """
@@ -633,6 +632,21 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.Permissi
         if owner is not None:
             user_permissions &= owner._get_own_app_permissions()
         return user_permissions
+
+    def get_identity_claims(self) -> Dict[str, Any]:
+        """
+        The claims that id tokens and the user info endpoint have in common.
+        """
+        now = int(timezone.now().timestamp())
+        return {
+            "sub": str(self.uuid),
+            "email": cast(EmailAlias, self.delivery_mailbox).address,
+            "groups": [str(g.name) for g in self.get_effective_app_groups()],
+            "email_verified": True,
+            "scopes": self.get_all_app_permission_strings(),
+            "nbf": now - 5,
+            "exp": now + 3600,
+        }
 
     def get_effective_app_groups(self) -> List[MNGroup]:
         """
@@ -693,13 +707,7 @@ def delete_owner_aliases_with_base_alias(sender: Any, instance: EmailAlias, **kw
     if instance.user_id is None or not namespaces.is_base_prefix(instance.mailprefix):
         return
 
-    EmailAlias.objects.filter(
-        user_id=instance.user_id,
-        domain_id=instance.domain_id,
-        mailprefix__istartswith=instance.mailprefix + namespaces.DASHEXT_SEPARATOR,
-        # never delete a user through its delivery mailbox from here
-        mnuser__isnull=True,
-    ).delete()
+    namespaces.owner_aliases(instance).delete()
 
 
 class MNServiceUser(PasswordMaskMixin, models.Model):
