@@ -199,14 +199,10 @@ class SPAPILoginLookupTests(NamespaceFixtureMixin, TestCase):
             self.assertIsNone(cursor.fetchone())
 
     def test_only_the_api_functions_can_look_up_logins(self) -> None:
+        # uses a predefined PostgreSQL role, because the test user may not be allowed to create roles
+        call_command("spapi", "grant", "pg_monitor")
         with connection.cursor() as cursor:
-            cursor.execute("CREATE ROLE spapi_test_mail")
-            cursor.execute("GRANT USAGE ON SCHEMA public TO spapi_test_mail")
-            call_command("spapi", "grant", "spapi_test_mail")
-            cursor.execute("SELECT has_function_privilege('spapi_test_mail', 'authserver_find_login(varchar)', "
-                           "'execute')")
-            self.assertFalse(cursor.fetchone()[0])
-            cursor.execute("SET ROLE spapi_test_mail")
-            cursor.execute("SELECT primary_alias FROM authserver_get_credentials(%s)", ["jonas@example.com"])
-            self.assertEqual("jonas@example.com", cursor.fetchone()[0])
-            cursor.execute("RESET ROLE")
+            for function, expected in [("authserver_get_credentials(varchar)", True),
+                                       ("authserver_find_login(varchar)", False)]:
+                cursor.execute("SELECT has_function_privilege('pg_monitor', %s, 'execute')", [function])
+                self.assertEqual(expected, cursor.fetchone()[0], function)
