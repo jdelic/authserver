@@ -13,6 +13,7 @@ from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.cache import add_never_cache_headers
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 from oauth2_provider.models import get_application_model
 from authserver.selfservice_forms import EmailAliasCreateForm, MailingListSettingsForm, SelfServiceAuthenticationForm, \
@@ -20,6 +21,8 @@ from authserver.selfservice_forms import EmailAliasCreateForm, MailingListSettin
 from mailauth import namespaces
 from mailauth.forms import generate_password
 from mailauth.models import EmailAlias, EmailAgentAuthToken, MailingList, MNServiceUser, MNUser
+from passkeys.models import WebAuthnCredential
+from passkeys.rp import LOGIN_ALIAS_SESSION_KEY, PasskeysUnavailable, RelyingParty, resolve_rp
 
 
 SERVICE_USER_SESSION_KEY = "authserver_service_user_login"
@@ -29,6 +32,7 @@ DASHBOARD_TAB_MAILING_LISTS = "mailing-lists"
 DASHBOARD_TAB_SERVICE_USERS = "service-users"
 DASHBOARD_TAB_EMAIL_AGENT_TOKENS = "email-agent-tokens"
 DASHBOARD_TAB_SUBUSERS = "logins"
+DASHBOARD_TAB_PASSKEYS = "passkeys"
 # all tabs, in display order
 VALID_DASHBOARD_TABS = [
     DASHBOARD_TAB_ALIASES,
@@ -36,11 +40,13 @@ VALID_DASHBOARD_TABS = [
     DASHBOARD_TAB_SUBUSERS,
     DASHBOARD_TAB_SERVICE_USERS,
     DASHBOARD_TAB_EMAIL_AGENT_TOKENS,
+    DASHBOARD_TAB_PASSKEYS,
 ]
 # sub-users can't manage aliases, mailing lists or sub-users
 SUBUSER_DASHBOARD_TABS = [
     DASHBOARD_TAB_SERVICE_USERS,
     DASHBOARD_TAB_EMAIL_AGENT_TOKENS,
+    DASHBOARD_TAB_PASSKEYS,
 ]
 
 
@@ -48,6 +54,35 @@ def get_dashboard_url(tab: str = DASHBOARD_TAB_ALIASES) -> str:
     if tab not in VALID_DASHBOARD_TABS:
         tab = DASHBOARD_TAB_ALIASES
     return f"{reverse('selfservice-dashboard')}?tab={tab}"
+
+
+def get_login_redirect_url(request: HttpRequest, next_url: str) -> str:
+    """
+    Where to go after a login. ``next_url`` comes from the browser, so it's only used if it stays on this host.
+    """
+    if cast(MNUser, request.user).is_staff:
+        return "/admin/"
+    if next_url and url_has_allowed_host_and_scheme(
+        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return next_url
+    return reverse("selfservice-dashboard")
+
+
+def mark_session_as_user_login(request: HttpRequest, login_alias: str) -> None:
+    """
+    :param login_alias: the alias the user logged in with
+    """
+    request.session.pop(SERVICE_USER_SESSION_KEY, None)
+    request.session.pop(SERVICE_USER_USERNAME_SESSION_KEY, None)
+    request.session[LOGIN_ALIAS_SESSION_KEY] = login_alias
+
+
+def find_rp(request: HttpRequest) -> Optional[RelyingParty]:
+    try:
+        return resolve_rp(request)
+    except PasskeysUnavailable:
+        return None
 
 
 class AuthPageContextMixin:
@@ -93,6 +128,7 @@ class AuthPageContextMixin:
             "form": form if form is not None else SelfServiceAuthenticationForm(request=request, initial={"next": resolved_next}),
             "next": resolved_next,
             "login_flow": self.get_login_flow_metadata(resolved_next),
+            "passkeys_available": find_rp(request) is not None,
         }
 
 
@@ -123,7 +159,7 @@ class DashboardContextMixin:
         subusers = (
             MNUser.objects.filter(namespace_alias__user=user)
             .select_related("delivery_mailbox__domain", "namespace_alias__user")
-            .prefetch_related("app_permissions", "app_groups__group_permissions")
+            .prefetch_related("app_permissions", "app_groups__group_permissions", "passkeys")
             .order_by("identifier")
         )
         for subuser in subusers:
@@ -133,11 +169,33 @@ class DashboardContextMixin:
             for base in namespaces.owner_base_aliases(user)
         ]
 
-    def get_available_tabs(self, user: MNUser) -> list[str]:
-        return SUBUSER_DASHBOARD_TABS if user.is_subuser else VALID_DASHBOARD_TABS
+    def get_passkey_context(self, user: MNUser, rp: Optional[RelyingParty]) -> dict[str, Any]:
+        """
+        The user's passkeys for all domains, the current one first.
+        """
+        rp_id = rp.rp_id if rp is not None else None
+        by_domain: dict[str, list[WebAuthnCredential]] = {rp_id: []} if rp_id is not None else {}
+        for passkey in WebAuthnCredential.objects.filter(user=user).order_by("rp_id", "created_at"):
+            by_domain.setdefault(passkey.rp_id, []).append(passkey)
+        current = by_domain.get(rp_id, []) if rp_id is not None else []
+        return {
+            "passkeys_available": rp is not None,
+            "passkey_rp_id": rp_id,
+            "passkey_domains": [{"rp_id": name, "passkeys": passkeys} for name, passkeys in by_domain.items()],
+            "passkey_limit": user.max_passkeys_per_domain,
+            "passkey_limit_reached": len(current) >= user.max_passkeys_per_domain,
+            "passkey_suggest_second": len(current) == 1 and not current[0].backup_eligible,
+        }
+
+    def get_available_tabs(self, request: HttpRequest) -> list[str]:
+        user = cast(MNUser, request.user)
+        tabs = SUBUSER_DASHBOARD_TABS if user.is_subuser else VALID_DASHBOARD_TABS
+        if find_rp(request) is None and not WebAuthnCredential.objects.filter(user=user).exists():
+            tabs = [tab for tab in tabs if tab != DASHBOARD_TAB_PASSKEYS]
+        return tabs
 
     def get_active_tab(self, request: HttpRequest, active_tab: Optional[str] = None) -> str:
-        available = self.get_available_tabs(cast(MNUser, request.user))
+        available = self.get_available_tabs(request)
         candidate = active_tab or request.GET.get("tab", available[0])
         if candidate not in available:
             return available[0]
@@ -157,10 +215,11 @@ class DashboardContextMixin:
                 service_user_form if service_user_form is not None else ServiceUserCreateForm(user)
             ),
             "active_tab": self.get_active_tab(request, active_tab),
-            "available_tabs": self.get_available_tabs(user),
+            "available_tabs": self.get_available_tabs(request),
             "email_agent_tokens": self.get_email_agent_tokens(user),
             "service_users": self.get_service_users(user),
             "is_subuser": user.is_subuser,
+            **self.get_passkey_context(user, find_rp(request)),
         }  # type: dict[str, Any]
         if user.is_subuser:
             context["namespace_alias"] = user.namespace_alias
@@ -261,9 +320,7 @@ class SelfServiceLoginView(AuthPageContextMixin, LoginView):
         return context
 
     def get_success_url(self) -> str:
-        if self.request.user.is_staff:
-            return "/admin/"
-        return self.get_redirect_url() or reverse("selfservice-dashboard")
+        return get_login_redirect_url(self.request, self.get_redirect_url())
 
     def form_valid(self, form: SelfServiceAuthenticationForm) -> HttpResponse:
         response = super().form_valid(form)
@@ -271,8 +328,7 @@ class SelfServiceLoginView(AuthPageContextMixin, LoginView):
             self.request.session[SERVICE_USER_SESSION_KEY] = True
             self.request.session[SERVICE_USER_USERNAME_SESSION_KEY] = form.service_user.username
         else:
-            self.request.session.pop(SERVICE_USER_SESSION_KEY, None)
-            self.request.session.pop(SERVICE_USER_USERNAME_SESSION_KEY, None)
+            mark_session_as_user_login(self.request, form.cleaned_data["username"].lower())
         return response
 
 
@@ -771,6 +827,7 @@ class SubUserDeleteView(SubUserMixin, View):
             "subuser": subuser,
             "service_users": MNServiceUser.objects.filter(user=subuser).order_by("username"),
             "email_agent_token_count": EmailAgentAuthToken.objects.filter(creator=subuser).count(),
+            "passkey_count": WebAuthnCredential.objects.filter(user=subuser).count(),
         })
 
     def post(self, request: HttpRequest, user_id: Any) -> HttpResponse:

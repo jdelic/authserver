@@ -7,6 +7,7 @@ from authserver import base_views
 from authserver import selfservice_views
 from mailauth import views as mail_views
 from dockerauth import views as docker_views
+from passkeys import views as passkey_views
 from authserver import views as shared_views
 
 
@@ -120,6 +121,26 @@ urlpatterns = [
         'email-agent-auth-tokens/<int:token_id>/burn/',
         selfservice_views.EmailAgentAuthTokenBurnView.as_view(),
         name='selfservice-email-agent-auth-token-burn',
+    ),
+
+    path('action/passkey/options/', passkey_views.PasskeyLoginOptionsView.as_view(), name='passkey-login-options'),
+    path('action/passkey/verify/', passkey_views.PasskeyLoginVerifyView.as_view(), name='passkey-login-verify'),
+    path(
+        'passkeys/register/options/',
+        passkey_views.PasskeyRegistrationOptionsView.as_view(),
+        name='passkey-register-options',
+    ),
+    path(
+        'passkeys/register/verify/',
+        passkey_views.PasskeyRegistrationVerifyView.as_view(),
+        name='passkey-register-verify',
+    ),
+    path('passkeys/<int:passkey_id>/rename/', passkey_views.PasskeyRenameView.as_view(), name='passkey-rename'),
+    path('passkeys/<int:passkey_id>/delete/', passkey_views.PasskeyDeleteView.as_view(), name='passkey-delete'),
+    path(
+        'logins/<uuid:user_id>/passkeys/<int:passkey_id>/delete/',
+        passkey_views.SubUserPasskeyDeleteView.as_view(),
+        name='passkey-subuser-delete',
     ),
 
     path('logins/create/', selfservice_views.SubUserCreateView.as_view(), name='selfservice-subuser-create'),

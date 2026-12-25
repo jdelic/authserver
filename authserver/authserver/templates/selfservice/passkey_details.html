@@ -1,0 +1,15 @@
+{# expects "passkey" #}
+<div class="flex flex-wrap items-center gap-2">
+    <h4 class="min-w-0 break-words text-sm font-semibold text-slate-950">{{ passkey.name }}</h4>
+    {% if passkey.is_algorithm_enabled %}
+        <span class="badge badge-neutral" title="Signature type: {{ passkey.algorithm_name }}">{{ passkey.algorithm_info.label }}</span>
+    {% else %}
+        <span class="badge badge-danger" title="Signature type: {{ passkey.algorithm_name }}">Switched off, can't be used to sign in</span>
+    {% endif %}
+</div>
+<p class="mt-1 break-all text-sm text-slate-600">{{ passkey.user_name }}</p>
+<p class="mt-1 text-xs text-slate-500">
+    {% if passkey.backup_eligible %}Synced passkey{% else %}Device-bound (e.g. security key){% endif %}
+    · Created {{ passkey.created_at|date:"Y-m-d" }}
+    · {% if passkey.last_used_at %}Last used {{ passkey.last_used_at|date:"Y-m-d H:i T" }}{% else %}Never used{% endif %}
+</p>

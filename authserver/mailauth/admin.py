@@ -129,6 +129,7 @@ class MNUserAdmin(auth_admin.UserAdmin):
         ("Permissions", {'fields': ('is_active', 'is_staff', 'is_superuser',
                                     'groups', 'user_permissions')}),
         ("Application permissions", {'fields': ('app_permissions', 'app_groups',)}),
+        ("Passkeys", {'fields': ('max_passkeys_per_domain',)}),
         ("Important dates", {'fields': ('last_login',)}),
     )  # type: Tuple
     add_fieldsets = (
@@ -204,6 +205,11 @@ class DomainAdmin(admin.ModelAdmin):
     search_fields = ('name',)
     form = DomainForm
     ordering = ('name',)
+    fieldsets = (
+        (None, {'fields': ('name', 'dkimselector', 'dkimkey', 'jwtkey', 'jwt_subdomains', 'redirect_to',
+                           'can_use_transactional_email',)}),
+        ("Passkeys", {'fields': ('passkeys_enabled', 'passkeys_subdomains', 'passkey_rp_name',)}),
+    )
 
     def response_add(self, request: HttpRequest, obj: Domain, post_url_continue: str = None) -> \
             HttpResponse:
