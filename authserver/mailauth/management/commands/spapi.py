@@ -4,7 +4,7 @@ import sys
 from django.core.management.base import BaseCommand, CommandParser
 from typing import Any, Sequence
 
-from django.db import connection
+from django.db import connection, transaction
 from django.db.backends.utils import CursorWrapper
 
 
@@ -19,13 +19,12 @@ class Command(BaseCommand):
         "authserver_iterate_users()"
     ]
 
+    @transaction.atomic
     def _install(self, **options: Any) -> None:
         # Mail prefixes are matched ignoring case, with UPPER() like Django's __iexact lookups, so the queries use
         # the index of the emailalias_unique_ignoring_case constraint.
         cur = connection.cursor()  # type: CursorWrapper
         cur.execute("""
-            DROP FUNCTION IF EXISTS authserver_resolve_alias(varchar, boolean);
-            DROP FUNCTION IF EXISTS authserver_get_alias(varchar, varchar);
             CREATE OR REPLACE FUNCTION authserver_get_alias(in_mailprefix varchar, in_domain_name varchar)
                               RETURNS TABLE (id integer, user_id uuid, domain_id integer,
                                              forward_to_id integer, mailprefix varchar, blacklisted boolean) AS $$
@@ -40,7 +39,8 @@ class Command(BaseCommand):
                         UPPER("alias".mailprefix)=UPPER(in_mailprefix) AND
                         "domain".name=in_domain_name;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_get_alias(varchar, varchar) FROM PUBLIC;
             CREATE OR REPLACE FUNCTION authserver_resolve_alias(email varchar,
                                                                 resolve_to_virtmail boolean DEFAULT FALSE)
                               RETURNS TABLE (alias varchar) AS $$
@@ -141,7 +141,8 @@ class Command(BaseCommand):
                     END IF;
                 END IF;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_resolve_alias(varchar, boolean) FROM PUBLIC;
         """)
         # Credential lookups for Dovecot/OpenSMTPD. A login (service user name or email alias) resolves to the
         # MNUser it belongs to ("user"); both variants return a row for every active user with a password, the
@@ -164,10 +165,6 @@ class Command(BaseCommand):
                         ("owner".uuid IS NULL OR "owner".is_active=TRUE)
         """
         cur.execute("""
-            DROP FUNCTION IF EXISTS authserver_get_credentials(varchar);
-            DROP FUNCTION IF EXISTS authserver_get_credentials(varchar, varchar);
-            DROP FUNCTION IF EXISTS authserver_check_user_permission(uuid, varchar);
-            DROP FUNCTION IF EXISTS authserver_user_has_own_permission(uuid, varchar);
             CREATE OR REPLACE FUNCTION authserver_user_has_own_permission(in_user_id uuid, in_permission varchar)
                 RETURNS boolean AS $$
             BEGIN
@@ -196,7 +193,8 @@ class Command(BaseCommand):
                         )
                 );
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_user_has_own_permission(uuid, varchar) FROM PUBLIC;
             -- a sub-user's effective permissions are its own permissions intersected with its namespace
             -- owner's (mirrors MNUser.get_all_app_permissions)
             CREATE OR REPLACE FUNCTION authserver_check_user_permission(in_user_id uuid, in_permission varchar)
@@ -215,7 +213,8 @@ class Command(BaseCommand):
 
                 RETURN authserver_user_has_own_permission(in_user_id, in_permission);
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_check_user_permission(uuid, varchar) FROM PUBLIC;
             CREATE OR REPLACE FUNCTION authserver_get_credentials(email varchar)
                 RETURNS TABLE (username varchar, password varchar, primary_alias varchar) AS $$
             DECLARE
@@ -266,7 +265,8 @@ class Command(BaseCommand):
                     RETURN;
                 END IF;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_get_credentials(varchar) FROM PUBLIC;
             CREATE OR REPLACE FUNCTION authserver_get_credentials(email varchar, required_permission varchar)
                 RETURNS TABLE (username varchar, password varchar, primary_alias varchar) AS $$
             DECLARE
@@ -324,10 +324,10 @@ class Command(BaseCommand):
                     RETURN;
                 END IF;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_get_credentials(varchar, varchar) FROM PUBLIC;
         """.format(joins=credential_joins, conditions=credential_conditions))
         cur.execute("""
-            DROP FUNCTION IF EXISTS authserver_check_domain(varchar);
             CREATE OR REPLACE FUNCTION authserver_check_domain(domain varchar) RETURNS varchar AS $$
             DECLARE
                 ret varchar;
@@ -335,10 +335,10 @@ class Command(BaseCommand):
                 SELECT name INTO ret FROM mailauth_domain WHERE name=domain;
                 RETURN ret;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_check_domain(varchar) FROM PUBLIC;
         """)
         cur.execute("""
-            DROP FUNCTION IF EXISTS authserver_iterate_users();
             CREATE OR REPLACE FUNCTION authserver_iterate_users()
                 RETURNS TABLE (userid varchar) AS $$
             BEGIN
@@ -358,8 +358,36 @@ class Command(BaseCommand):
                         "domain".redirect_to<>'';
                 RETURN;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_iterate_users() FROM PUBLIC;
         """)
+
+        self._report_access()
+
+    def _report_access(self) -> None:
+        with connection.cursor() as cur:
+            cur.execute("""
+                SELECT "role".rolname, COUNT(DISTINCT "proc".oid)
+                    FROM pg_proc AS "proc"
+                        CROSS JOIN LATERAL aclexplode("proc".proacl) AS "acl"
+                        JOIN pg_roles AS "role" ON "role".oid="acl".grantee
+                    WHERE "proc".oid=ANY(%s::regprocedure[]) AND "acl".privilege_type='EXECUTE' AND
+                          "acl".grantee<>"proc".proowner
+                    GROUP BY "role".rolname ORDER BY "role".rolname
+            """, [self.spapi_signatures])
+            roles = cur.fetchall()
+
+        complete = [name for name, count in roles if count == len(self.spapi_signatures)]
+        partial = [name for name, count in roles if count != len(self.spapi_signatures)]
+        if complete:
+            self.stderr.write("Database users with access to the stored procedure API: %s" % ", ".join(complete))
+        if partial:
+            self.stderr.write(self.style.WARNING(
+                "Database users with access to only some of the functions: %s" % ", ".join(partial)))
+        if not roles:
+            self.stderr.write(self.style.WARNING(
+                "No database user has been granted access to the stored procedure API. Mail servers can't use it until "
+                "you run 'spapi grant <database user>'."))
 
     def _check_install(self, **options: Any) -> None:
         q = ""
@@ -378,18 +406,19 @@ class Command(BaseCommand):
             self.stderr.write(self.style.ERROR("SPAPI is NOT installed."))
             sys.exit(1)
 
-    def _check_user(self, user: Sequence[str], **options: Any) -> None:
-        q = ""
-        for ix, sig in enumerate(self.spapi_signatures):
-            q += "has_function_privilege('{user}', '{fnsig}', 'execute') AS a{count}{comma}".format(
-                    user=user, fnsig=sig, count=ix, comma="," if ix < len(self.spapi_signatures) - 1 else "")
+    def _check_user(self, user: str, **options: Any) -> None:
+        # has_function_privilege() would also be true if everyone can execute the functions
+        with connection.cursor() as cur:
+            cur.execute("""
+                SELECT bool_and(EXISTS(
+                        SELECT 1 FROM aclexplode(COALESCE("proc".proacl, acldefault('f', "proc".proowner))) AS "acl"
+                            WHERE "acl".privilege_type='EXECUTE' AND "acl".grantee<>0 AND
+                                  pg_has_role(%s, "acl".grantee, 'USAGE')))
+                    FROM pg_proc AS "proc" WHERE "proc".oid=ANY(%s::regprocedure[])
+            """, [user, self.spapi_signatures])
+            has_access = cur.fetchone()[0]
 
-        cur = connection.cursor()  # type: CursorWrapper
-        cur.execute("""
-            SELECT {query}
-        """.format(query=q))
-        res = cur.fetchone()
-        if all(res):
+        if has_access:
             self.stderr.write(self.style.SUCCESS("User {user} has access to the stored procedure API.".format(
                 user=user
             )))
