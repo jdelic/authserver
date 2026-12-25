@@ -7,6 +7,7 @@ from django.test import TestCase
 
 from mailauth import models
 from mailauth.management.commands.spapi import Command
+from mailauth.tests.test_namespaces import NamespaceFixtureMixin
 
 
 class SPAPIServiceUserTests(TestCase):
@@ -185,6 +186,19 @@ class SPAPIIgnoresCaseTests(TestCase):
         models.EmailAlias.objects.create(mailprefix="Alice-Leaked", domain=self.domain,
                                          user=models.MNUser.objects.get(identifier="alice"), blacklisted=True)
         self.assertEqual([], self.query("SELECT * FROM authserver_resolve_alias(%s)", "alice-leaked@example.com"))
+
+
+class SPAPILoginLookupTests(NamespaceFixtureMixin, TestCase):
+    def setUp(self) -> None:
+        self.create_fixtures()
+        call_command("spapi", "install")
+
+    def test_missing_permission_name_returns_nothing(self) -> None:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT * FROM authserver_get_credentials(%s)", ["jonas@example.com"])
+            self.assertIsNotNone(cursor.fetchone())
+            cursor.execute("SELECT * FROM authserver_get_credentials(%s, NULL)", ["jonas@example.com"])
+            self.assertIsNone(cursor.fetchone())
 
 
 class SPAPIInstallTests(TestCase):

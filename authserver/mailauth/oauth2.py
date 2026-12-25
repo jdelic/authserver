@@ -1,8 +1,6 @@
 import hashlib
 import logging
-from datetime import datetime
 from datetime import timedelta
-from zoneinfo import ZoneInfo
 
 from django.db.models import F
 from django.utils import timezone
@@ -96,26 +94,19 @@ class ClientPermissionValidator(OAuth2Validator):
             return False
 
     def get_additional_claims(self, request) -> Dict[str, Union[str, List]]:
-        user = request.user
-        groups = user.get_effective_app_groups()
-        _log.debug("Adding id_token claims (%s groups)", len(groups))
-        return {
-            "sub": str(user.uuid),
-            "email": "%s@%s" % (user.delivery_mailbox.mailprefix, user.delivery_mailbox.domain.name),
-            "username": "%s@%s" % (user.delivery_mailbox.mailprefix, user.delivery_mailbox.domain.name),
-            "groups": [str(g.name) for g in groups],
-            "email_verified": True,
-            "scopes": list(user.get_all_app_permission_strings()),
-            "nbf": int(datetime.timestamp(datetime.now(tz=ZoneInfo("UTC")))) - 5,
-            "exp": int(datetime.timestamp(datetime.now(tz=ZoneInfo("UTC")))) + 3600,
+        claims = request.user.get_identity_claims()
+        _log.debug("Adding id_token claims (%s groups)", len(claims["groups"]))
+        claims.update({
+            "username": claims["email"],
             "iss": request.client.domain.name,
             "aud": "net.maurus.authclient",
-        }
+        })
+        return claims
 
     def get_userinfo_claims(self, request):
         cl = super().get_userinfo_claims(request)
         cl.update({
-            "user_id": "%s@%s" % (request.user.delivery_mailbox.mailprefix, request.user.delivery_mailbox.domain.name),
+            "user_id": request.user.delivery_mailbox.address,
         })
         _log.debug("Userinfo claims %s", cl)
         return cl

@@ -176,18 +176,13 @@ class FakeUserInfoView(ProtectedResourceView):
         if user.delivery_mailbox is None:
             return HttpResponseBadRequest('{"error": "User has no primary email address"')
 
+        claims = user.get_identity_claims()
+        claims.update({
+            "user_id": claims["email"],
+            "iss": req_domain.name,
+        })
         return HttpResponse(
-            json.dumps({
-                "sub": str(user.uuid),
-                "email": "%s@%s" % (user.delivery_mailbox.mailprefix, user.delivery_mailbox.domain.name),
-                "user_id": "%s@%s" % (user.delivery_mailbox.mailprefix, user.delivery_mailbox.domain.name),
-                "groups": [str(g.name) for g in user.get_effective_app_groups()],
-                "email_verified": True,
-                "scopes": list(user.get_all_app_permission_strings()),
-                "nbf": int(datetime.timestamp(datetime.now(tz=ZoneInfo("UTC")))) - 5,
-                "exp": int(datetime.timestamp(datetime.now(tz=ZoneInfo("UTC")))) + 3600,
-                "iss": req_domain.name,
-            }),
+            json.dumps(claims),
             content_type="application/jwt", status=200
         )
 

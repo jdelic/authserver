@@ -144,26 +144,6 @@ class Command(BaseCommand):
             $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
             REVOKE EXECUTE ON FUNCTION authserver_resolve_alias(varchar, boolean) FROM PUBLIC;
         """)
-        # Credential lookups for Dovecot/OpenSMTPD. A login (service user name or email alias) resolves to the
-        # MNUser it belongs to ("user"); both variants return a row for every active user with a password, the
-        # two-argument variant additionally checks the user's permission. primary_alias is the delivery mailbox
-        # the login maps to and may be NULL: for main users it's their own delivery mailbox, sub-users
-        # ("user".namespace_alias_id set) map to their namespace owner's delivery mailbox ("owner"). Sub-users of
-        # reserved aliases have no owner, so their primary_alias is NULL. Whether a row without primary_alias
-        # is usable is up to the caller.
-        credential_joins = """
-                        LEFT JOIN mailauth_emailalias AS "ns" ON "ns".id="user".namespace_alias_id
-                        LEFT JOIN mailauth_mnuser AS "owner" ON "owner".uuid=(
-                            CASE WHEN "user".namespace_alias_id IS NULL THEN "user".uuid ELSE "ns".user_id END)
-                        LEFT JOIN mailauth_emailalias AS "primary_alias"
-                            ON "primary_alias".id="owner".delivery_mailbox_id
-                        LEFT JOIN mailauth_domain AS "primary_domain" ON "primary_domain".id="primary_alias".domain_id
-        """
-        # MNUser.is_login_allowed: the user and its namespace owner (if any) must be active
-        credential_conditions = """
-                        "user".is_active=TRUE AND
-                        ("owner".uuid IS NULL OR "owner".is_active=TRUE)
-        """
         cur.execute("""
             CREATE OR REPLACE FUNCTION authserver_user_has_own_permission(in_user_id uuid, in_permission varchar)
                 RETURNS boolean AS $$
@@ -215,118 +195,73 @@ class Command(BaseCommand):
             END;
             $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
             REVOKE EXECUTE ON FUNCTION authserver_check_user_permission(uuid, varchar) FROM PUBLIC;
+            -- Credential lookup for Dovecot/OpenSMTPD. A login (service user name or email alias) resolves to the
+            -- MNUser it belongs to; returns a row for every active user with a password. primary_alias is the
+            -- delivery mailbox the login maps to and may be NULL: for main users it's their own delivery mailbox,
+            -- sub-users ("user".namespace_alias_id set) map to their namespace owner's delivery mailbox ("owner").
+            -- Sub-users of reserved aliases have no owner, so their primary_alias is NULL. Whether a row without
+            -- primary_alias is usable is up to the caller.
+            CREATE OR REPLACE FUNCTION authserver_find_login(in_login varchar)
+                RETURNS TABLE (user_id uuid, password varchar, primary_alias varchar) AS $$
+            DECLARE
+                the_login record;
+            BEGIN
+                IF position('@' in in_login) = 0 THEN
+                    SELECT "service_user".user_id, "service_user".password INTO the_login
+                        FROM mailauth_mnserviceuser AS "service_user"
+                        WHERE "service_user".username=in_login;
+                ELSE
+                    SELECT "user".uuid AS user_id, "user".password INTO the_login
+                        FROM
+                            mailauth_emailalias AS "alias"
+                            JOIN mailauth_domain AS "domain" ON "domain".id="alias".domain_id
+                            JOIN mailauth_mnuser AS "user" ON "user".uuid="alias".user_id
+                        WHERE
+                            UPPER("alias".mailprefix)=UPPER(split_part(in_login, '@', 1)) AND
+                            "domain".name=split_part(in_login, '@', 2);
+                END IF;
+
+                IF the_login.password IS NULL OR the_login.password = '' THEN
+                    RETURN;
+                END IF;
+
+                RETURN QUERY SELECT "user".uuid, the_login.password,
+                                    ("primary_alias".mailprefix || '@' || "primary_domain".name)::varchar
+                    FROM
+                        mailauth_mnuser AS "user"
+                        LEFT JOIN mailauth_emailalias AS "ns" ON "ns".id="user".namespace_alias_id
+                        LEFT JOIN mailauth_mnuser AS "owner" ON "owner".uuid=(
+                            CASE WHEN "user".namespace_alias_id IS NULL THEN "user".uuid ELSE "ns".user_id END)
+                        LEFT JOIN mailauth_emailalias AS "primary_alias"
+                            ON "primary_alias".id="owner".delivery_mailbox_id
+                        LEFT JOIN mailauth_domain AS "primary_domain" ON "primary_domain".id="primary_alias".domain_id
+                    WHERE
+                        "user".uuid=the_login.user_id AND
+                        -- MNUser.is_login_allowed: the user and its namespace owner (if any) must be active
+                        "user".is_active=TRUE AND
+                        ("owner".uuid IS NULL OR "owner".is_active=TRUE);
+            END;
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+            REVOKE EXECUTE ON FUNCTION authserver_find_login(varchar) FROM PUBLIC;
             CREATE OR REPLACE FUNCTION authserver_get_credentials(email varchar)
                 RETURNS TABLE (username varchar, password varchar, primary_alias varchar) AS $$
-            DECLARE
-                user_mailprefix varchar;
-                user_domain varchar;
-                password varchar;
-                primary_alias varchar;
             BEGIN
-                IF position('@' in email) = 0 THEN
-                    SELECT "service_user".password,
-                           "primary_alias".mailprefix || '@' || "primary_domain".name
-                        INTO password, primary_alias
-                    FROM
-                        mailauth_mnserviceuser AS "service_user"
-                        JOIN mailauth_mnuser AS "user" ON "user".uuid="service_user".user_id
-                        {joins}
-                    WHERE
-                        "service_user".username=email AND
-                        {conditions};
-
-                    IF password IS NULL OR password = '' THEN
-                        RETURN;
-                    ELSE
-                        RETURN QUERY SELECT email, password, primary_alias;
-                        RETURN;
-                    END IF;
-                END IF;
-
-                SELECT split_part(email, '@', 1) INTO user_mailprefix;
-                SELECT split_part(email, '@', 2) INTO user_domain;
-                SELECT "user".password,
-                       "primary_alias".mailprefix || '@' || "primary_domain".name
-                    INTO password, primary_alias
-                FROM
-                    mailauth_emailalias AS "alias"
-                    JOIN mailauth_domain AS "domain" ON "domain".id="alias".domain_id
-                    JOIN mailauth_mnuser AS "user" ON "user".uuid="alias".user_id
-                    {joins}
-                WHERE
-                    UPPER("alias".mailprefix)=UPPER(user_mailprefix) AND
-                    "domain".name=user_domain AND
-                    {conditions};
-
-                IF password IS NULL OR password = '' THEN
-                    RETURN;
-                ELSE
-                    RETURN QUERY SELECT email, password, primary_alias;
-                    RETURN;
-                END IF;
+                RETURN QUERY SELECT email, "login".password, "login".primary_alias
+                    FROM authserver_find_login(email) AS "login";
             END;
             $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
             REVOKE EXECUTE ON FUNCTION authserver_get_credentials(varchar) FROM PUBLIC;
+            -- like the one-argument variant, but the user must have the (effective) permission, too
             CREATE OR REPLACE FUNCTION authserver_get_credentials(email varchar, required_permission varchar)
                 RETURNS TABLE (username varchar, password varchar, primary_alias varchar) AS $$
-            DECLARE
-                user_mailprefix varchar;
-                user_domain varchar;
-                user_id uuid;
-                password varchar;
-                primary_alias varchar;
             BEGIN
-                -- the permission check uses the user's effective permissions (for sub-users intersected with
-                -- their namespace owner's)
-                IF position('@' in email) = 0 THEN
-                    SELECT "service_user".password,
-                           "primary_alias".mailprefix || '@' || "primary_domain".name,
-                           "user".uuid
-                        INTO password, primary_alias, user_id
-                    FROM
-                        mailauth_mnserviceuser AS "service_user"
-                        JOIN mailauth_mnuser AS "user" ON "user".uuid="service_user".user_id
-                        {joins}
-                    WHERE
-                        "service_user".username=email AND
-                        {conditions};
-
-                    IF password IS NULL OR password = '' OR
-                            authserver_check_user_permission(user_id, required_permission) IS NOT TRUE THEN
-                        RETURN;
-                    ELSE
-                        RETURN QUERY SELECT email, password, primary_alias;
-                        RETURN;
-                    END IF;
-                END IF;
-
-                SELECT split_part(email, '@', 1) INTO user_mailprefix;
-                SELECT split_part(email, '@', 2) INTO user_domain;
-                SELECT "user".password,
-                       "user".uuid,
-                       "primary_alias".mailprefix || '@' || "primary_domain".name
-                    INTO password, user_id, primary_alias
-                FROM
-                    mailauth_emailalias AS "alias"
-                    JOIN mailauth_domain AS "domain" ON "domain".id="alias".domain_id
-                    JOIN mailauth_mnuser AS "user" ON "user".uuid="alias".user_id
-                    {joins}
-                WHERE
-                    UPPER("alias".mailprefix)=UPPER(user_mailprefix) AND
-                    "domain".name=user_domain AND
-                    {conditions};
-
-                IF password IS NULL OR password = '' OR
-                        authserver_check_user_permission(user_id, required_permission) IS NOT TRUE THEN
-                    RETURN;
-                ELSE
-                    RETURN QUERY SELECT email, password, primary_alias;
-                    RETURN;
-                END IF;
+                RETURN QUERY SELECT email, "login".password, "login".primary_alias
+                    FROM authserver_find_login(email) AS "login"
+                    WHERE authserver_check_user_permission("login".user_id, required_permission) IS TRUE;
             END;
             $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
             REVOKE EXECUTE ON FUNCTION authserver_get_credentials(varchar, varchar) FROM PUBLIC;
-        """.format(joins=credential_joins, conditions=credential_conditions))
+        """)
         cur.execute("""
             CREATE OR REPLACE FUNCTION authserver_check_domain(domain varchar) RETURNS varchar AS $$
             DECLARE

@@ -334,7 +334,6 @@ command::
     def split_prefix(mailprefix: str) -> tuple[str, Optional[str]]
         # "jonas-shop" -> ("jonas", "shop"); "jonas" -> ("jonas", None)
     def get_base_alias(alias: EmailAlias) -> Optional[EmailAlias]
-    def is_in_namespace(alias_or_prefix, domain, owner: MNUser) -> bool
     def owner_base_aliases(owner: MNUser) -> QuerySet[EmailAlias]
 
 Validation:

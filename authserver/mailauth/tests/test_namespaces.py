@@ -16,6 +16,7 @@ from django.urls import reverse
 from authserver.selfservice_forms import EmailAliasCreateForm
 from mailauth import models, namespaces
 from mailauth.auth import UnixCryptCompatibleSHA256Hasher
+from mailauth.oauth2 import ClientPermissionValidator
 from mailauth.utils import generate_rsa_key
 
 
@@ -817,3 +818,27 @@ class EmailAliasRemoveCommandTests(NamespaceFixtureMixin, TestCase):
         _, err = self.remove(confirm)
         self.assertIn("Nothing was deleted", err)
         self.assertEqual(2, models.MNUser.objects.filter(namespace_alias=self.info_alias).count())
+
+
+class IdentityClaimsTests(NamespaceFixtureMixin, TestCase):
+    def test_id_token_claims(self) -> None:
+        self.create_fixtures()
+        group = models.MNGroup.objects.create(name="staff")
+        group.group_permissions.add(self.make_permission("perm.group"))
+        self.owner.app_groups.add(group)
+        self.owner.app_permissions.add(self.make_permission("perm.direct"))
+
+        request = mock.Mock(user=self.owner)
+        request.client.domain = self.domain
+        claims = ClientPermissionValidator().get_additional_claims(request)
+        self.assertEqual(3605, claims.pop("exp") - claims.pop("nbf"))
+        self.assertEqual({"perm.direct", "perm.group"}, set(claims.pop("scopes")))
+        self.assertEqual({
+            "sub": str(self.owner.pk),
+            "email": "jonas@example.com",
+            "username": "jonas@example.com",
+            "groups": ["staff"],
+            "email_verified": True,
+            "iss": "example.com",
+            "aud": "net.maurus.authclient",
+        }, claims)

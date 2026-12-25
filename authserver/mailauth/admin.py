@@ -365,7 +365,7 @@ class EmailAliasAdmin(admin.ModelAdmin):
         for obj in objs:
             if obj.user_id is not None and namespaces.is_base_prefix(obj.mailprefix):
                 owner_aliases += [
-                    a for a in namespaces.namespace_aliases(obj).filter(user_id=obj.user_id).select_related("domain")
+                    a for a in namespaces.owner_aliases(obj).select_related("domain")
                     if a.pk not in selected
                 ]
         for alias in owner_aliases:
