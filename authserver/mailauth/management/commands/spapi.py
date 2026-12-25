@@ -20,10 +20,10 @@ class Command(BaseCommand):
     ]
 
     def _install(self, **options: Any) -> None:
+        # Don't DROP the functions before replacing them: that would also drop who may execute them, and PostgreSQL
+        # lets everyone execute new functions by default.
         cur = connection.cursor()  # type: CursorWrapper
         cur.execute("""
-            DROP FUNCTION IF EXISTS authserver_resolve_alias(varchar, boolean);
-            DROP FUNCTION IF EXISTS authserver_get_alias(varchar, varchar);
             CREATE OR REPLACE FUNCTION authserver_get_alias(in_mailprefix varchar, in_domain_name varchar)
                               RETURNS TABLE (id integer, user_id uuid, domain_id integer,
                                              forward_to_id integer, mailprefix varchar, blacklisted boolean) AS $$
@@ -142,9 +142,6 @@ class Command(BaseCommand):
             $$ LANGUAGE plpgsql SECURITY DEFINER;
         """)
         cur.execute("""
-            DROP FUNCTION IF EXISTS authserver_get_credentials(varchar);
-            DROP FUNCTION IF EXISTS authserver_get_credentials(varchar, varchar);
-            DROP FUNCTION IF EXISTS authserver_check_user_permission(uuid, varchar);
             CREATE OR REPLACE FUNCTION authserver_check_user_permission(in_user_id uuid, in_permission varchar)
                 RETURNS boolean AS $$
             BEGIN
@@ -315,7 +312,6 @@ class Command(BaseCommand):
             $$ LANGUAGE plpgsql SECURITY DEFINER;
         """)
         cur.execute("""
-            DROP FUNCTION IF EXISTS authserver_check_domain(varchar);
             CREATE OR REPLACE FUNCTION authserver_check_domain(domain varchar) RETURNS varchar AS $$
             DECLARE
                 ret varchar;
@@ -326,7 +322,6 @@ class Command(BaseCommand):
             $$ LANGUAGE plpgsql SECURITY DEFINER;
         """)
         cur.execute("""
-            DROP FUNCTION IF EXISTS authserver_iterate_users();
             CREATE OR REPLACE FUNCTION authserver_iterate_users()
                 RETURNS TABLE (userid varchar) AS $$
             BEGIN

@@ -98,3 +98,23 @@ class SPAPIServiceUserTests(TestCase):
             row = cursor.fetchone()
 
         self.assertIsNone(row)
+
+
+class SPAPIInstallTests(TestCase):
+    def can_execute(self, role: str) -> bool:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT has_function_privilege(%s, 'authserver_get_credentials(varchar)', 'execute')",
+                           [role])
+            return bool(cursor.fetchone()[0])
+
+    def test_reinstalling_keeps_who_may_execute_the_functions(self) -> None:
+        call_command("spapi", "install")
+        with connection.cursor() as cursor:
+            cursor.execute("CREATE ROLE spapi_test_mail")
+            cursor.execute("CREATE ROLE spapi_test_other")
+            cursor.execute("REVOKE EXECUTE ON FUNCTION authserver_get_credentials(varchar) FROM PUBLIC")
+        call_command("spapi", "grant", "spapi_test_mail")
+
+        call_command("spapi", "install")
+        self.assertTrue(self.can_execute("spapi_test_mail"))
+        self.assertFalse(self.can_execute("spapi_test_other"))
