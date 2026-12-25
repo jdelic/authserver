@@ -3,6 +3,8 @@ Implementation plan: passkey (WebAuthn) login
 
 :Date: 2026-11-30
 :Status: PLANNED — not implemented
+:Revised: 2026-12-25 — signature algorithms: post-quantum first, algorithm
+          stored per passkey, algorithms can be switched off (§3.5)
 :Requires: ``.agent-docs/namespaces/implementation-plan.rst`` implemented and
            merged first
 
@@ -48,6 +50,10 @@ Decisions confirmed by Jonas
   can be overridden per ``Domain`` (``Domain.passkey_rp_name``).
 * The account name stored in a passkey (``user.name``) is the **alias the
   user is currently logged in with**.
+* **Post-quantum signatures first.** Registration asks for ML-DSA, then
+  P-384, Ed25519, P-256 and RSA (§3.5). P-256 stays because some passkey
+  providers (Apple's, as of December 2026) support nothing else. An
+  algorithm can be switched off for registration **and login** in one step.
 * The WebAuthn user handle is a **random per-user value**, not the
   ``MNUser.uuid`` (which is the OIDC ``sub`` handed to every relying
   party).
@@ -259,14 +265,14 @@ Option                         Value           Reason
                                                ``require_user_verification=True``.
 ``authenticatorAttachment``    unset           Allow platform authenticators, password managers,
                                                security keys and phones (hybrid / QR).
-``hints``                      see §8.2       Only to steer browser UI ("Add security key" button).
+``hints``                      see §8.2        Only to steer browser UI ("Add security key" button).
 ``attestation``                ``none``        We don't restrict authenticator models; avoids extra
                                                browser privacy prompts.
-``pubKeyCredParams``           ES256, EdDSA,   py_webauthn defaults; RS256 for older Windows Hello.
-                               RS256
+``pubKeyCredParams``           see §3.5        ML-DSA first, classical algorithms as fallback.
 ``timeout``                    300000 ms       Long enough for hybrid (phone) flows.
 ``excludeCredentials``         user's creds    Prevents registering a second passkey for the same
                                for this RP ID  account in the same store (it would replace the first).
+                                               Omits the passkey being replaced (§7.2).
 ``allowCredentials`` (login)   empty           Discoverable login.
 =============================  ==============  ==========================================================
 
@@ -296,18 +302,66 @@ Option                         Value           Reason
 3.4 Library
 ~~~~~~~~~~~
 
-Use ``webauthn`` (py_webauthn, Duo Labs, 2.x) — protocol only, no Django
-integration, no bundled JS. Pin the current release and its transitive
-dependencies (check ``pip show webauthn``: ``cbor2``, ``asn1crypto``,
-``pyOpenSSL``, ``cryptography`` — ``cryptography`` is already pinned; make sure
-the versions are compatible) in ``requirements.txt``. Do **not** use
-``django-allauth`` or ``django-otp-webauthn``.
+Use ``webauthn`` (py_webauthn, Duo Labs, **3.1 or newer**; ML-DSA needs at
+least 3.0) — protocol only, no Django integration, no bundled JS. Pin the
+current release and its transitive dependencies in ``requirements.txt``
+(3.1.0 needs ``cryptography>=49``, ``cbor2>=6.1.2``, ``pyOpenSSL>=26.3``,
+``pyasn1`` and ``pyasn1-modules``; ``cryptography`` is already pinned to a
+compatible version). ML-DSA also needs a ``cryptography`` build whose OpenSSL
+supports it: the official wheels should; check it where the package is built
+against the system's OpenSSL. Do **not** use ``django-allauth`` or
+``django-otp-webauthn``.
 
 Relevant API: ``generate_registration_options``,
 ``verify_registration_response``, ``generate_authentication_options``,
 ``verify_authentication_response``, ``options_to_json``,
 ``base64url_to_bytes``, ``webauthn.helpers.parse_registration_credential_json``
 / ``parse_authentication_credential_json``.
+
+3.5 Signature algorithms
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Why.** In December 2026 the NSA urged a faster move to post-quantum
+cryptography and named elliptic curves other than P-384 / P-521 as ones to look
+for. No break of P-256 or Ed25519 is public, but a replacement must be possible
+without a code change. An existing passkey can't be converted to another
+algorithm; the user has to register a new one.
+
+``passkeys/algorithms.py`` is the single source of truth. Algorithms in order
+of preference (the authenticator uses the first one it supports):
+
+==============  ======  =================  =========================================
+Name            COSE    Class              Note
+==============  ======  =================  =========================================
+``ML-DSA-44``   -48     post-quantum       RFC 9964; widest ML-DSA support
+``ML-DSA-65``   -49     post-quantum
+``ML-DSA-87``   -50     post-quantum
+``ES384``       -35     classical          P-384
+``EdDSA``       -8      classical, legacy  Ed25519; mostly hardware keys
+``ES256``       -7      classical, legacy  P-256; the only choice for many providers
+``RS256``       -257    classical, legacy  Older Windows Hello
+==============  ======  =================  =========================================
+
+* The list is passed as ``supported_pub_key_algs`` to **both**
+  ``generate_registration_options`` and ``verify_registration_response``. Don't
+  rely on the library's default: it contains no ML-DSA and changes between
+  releases.
+* **Switching off:** the setting ``PASSKEY_DISABLED_ALGORITHMS`` (environment
+  variable of the same name, comma-separated names from the table, default
+  empty) removes algorithms from registration and rejects them at login. An
+  unknown name, or a list that disables everything, is a startup error
+  (``ImproperlyConfigured``), so that a typo can't leave an algorithm enabled.
+  Passkeys with a disabled algorithm stay in the database and work again if it
+  is re-enabled. Nobody is locked out: password login always remains.
+* **Check the key, not only the identifier.** COSE ``ES256`` / ``ES384`` name
+  the hash, not the curve, and py_webauthn (3.1.0) only compares the identifier.
+  At registration, decode the public key and require ``ES256`` ↔ P-256,
+  ``ES384`` ↔ P-384 and ``EdDSA`` ↔ Ed25519; reject anything else. Otherwise a
+  P-256 key labelled ``ES384`` would survive switching off ``ES256``.
+* The credential's algorithm is stored (§6.2) from the **verified** public key,
+  never from other client input.
+* "Legacy" algorithms are marked in the dashboard and can be replaced (§8.2).
+  This is information, not a restriction.
 
 
 4. Relationship to the namespaces plan
@@ -335,7 +389,7 @@ Relevant API: ``generate_registration_options``,
 
 Create ``authserver/passkeys/`` (sibling of ``mailauth`` and ``dockerauth``)
 with ``apps.py``, ``models.py``, ``rp.py``, ``backend.py``, ``views.py``,
-``forms.py``, ``admin.py``, ``aaguids.py``, ``migrations/``, ``tests/``. Add
+``forms.py``, ``admin.py``, ``aaguids.py``, ``algorithms.py``, ``migrations/``, ``tests/``. Add
 ``'passkeys'`` to ``INSTALLED_APPS`` in ``authserver/authserver/settings.py``.
 ``setup.py`` uses ``find_packages``, so packaging picks the app up
 automatically.
@@ -389,7 +443,8 @@ one ``mailauth`` migration after the namespaces plan's migration.
                                  related_name="passkeys")
         rp_id = models.CharField(max_length=255, db_index=True)
         credential_id = models.BinaryField(unique=True)
-        public_key = models.BinaryField()                 # COSE-encoded
+        public_key = models.BinaryField()                 # COSE-encoded, up to ~2.6 kB for ML-DSA-87
+        algorithm = models.IntegerField(db_index=True)      # COSE algorithm identifier (§3.5)
         sign_count = models.PositiveBigIntegerField(default=0)
         transports = ArrayField(models.CharField(max_length=32), default=list, blank=True)
         aaguid = models.UUIDField(null=True, blank=True)
@@ -462,20 +517,26 @@ session must remember it:
 Views use ``SelfServiceAccessMixin`` (rejects anonymous, service-user
 sessions and staff).
 
-``POST /passkeys/register/options/`` — body: ``{"password": "..."}``
+``POST /passkeys/register/options/`` — body: ``{"password": "...",
+"replaces": <optional pk>}``
 
 1. **Re-authentication:** check ``hashers.check_password(password,
    request.user.password)``. On failure return 403 ``{"error": "..."}``.
    Rate limit: ``ratelimit(key='user', rate='10/h')``. This prevents a
    hijacked session from silently adding a persistent credential.
-2. Enforce the limit (§3.3).
+2. Enforce the limit (§3.3). With ``replaces``, the passkey must belong to the
+   user and the current RP ID (else 404); it doesn't count towards the limit
+   and is left out of ``exclude_credentials``, so the same store can overwrite
+   it.
 3. ``generate_registration_options(rp_id=rp.rp_id, rp_name=rp.rp_name,
    user_id=<user's webauthn_user_handle, generated if missing — persist it
    only in verify, keep the generated value in the session state>,
    user_name=get_login_alias(request), user_display_name=user.fullname or
    user_name, exclude_credentials=[user's credentials for rp_id],
+   supported_pub_key_algs=<enabled algorithms, §3.5>,
    authenticator_selection=..., attestation=NONE, timeout=300000)``.
-4. Store state (including ``user_name`` and the user handle used), return
+4. Store state (including ``user_name``, the user handle used and
+   ``replaces``), return
    ``options_to_json(...)``.
 
 ``POST /passkeys/register/verify/`` — body: ``{"credential": <JSON from
@@ -484,7 +545,8 @@ browser>, "name": "<optional>"}``
 1. Pop and validate state.
 2. ``verify_registration_response(credential=..., expected_challenge=...,
    expected_rp_id=rp_id, expected_origin=expected_origin,
-   require_user_verification=True)``.
+   require_user_verification=True, supported_pub_key_algs=<enabled
+   algorithms>)``, then check that the key's curve matches its algorithm (§3.5).
 3. Inside ``transaction.atomic()`` with ``select_for_update`` on the user:
    if ``webauthn_user_handle`` is still NULL, store the state's handle;
    if it is set and differs from the state's handle (parallel
@@ -492,7 +554,10 @@ browser>, "name": "<optional>"}``
    ``WebAuthnCredential``. Default ``name``: the user-supplied name if
    given, else the AAGUID lookup (``passkeys/aaguids.py``, §8.4), else
    ``"Passkey"``, suffixed with the creation date. Store the state's
-   ``user_name`` on the credential.
+   ``user_name`` and the key's algorithm on the credential. If the state has
+   ``replaces``, delete that credential in the same transaction and carry over
+   its name unless a new one was given. The old passkey is only deleted once
+   the new one is verified.
 4. ``messages.success(...)``; return ``{"redirect": get_dashboard_url("passkeys")}``.
 
 ``POST /passkeys/<int:pk>/rename/`` and ``POST /passkeys/<int:pk>/delete/``
@@ -553,7 +618,8 @@ Steps:
 1. Parse the credential; look up ``WebAuthnCredential`` by raw ID
    (``select_related("user", "user__namespace_alias__user")``). Not found →
    ``None``.
-2. ``cred.rp_id != passkey_state["rp_id"]`` → ``None``.
+2. ``cred.rp_id != passkey_state["rp_id"]`` or ``cred.algorithm`` is disabled
+   (§3.5) → ``None`` (log the disabled algorithm at info level).
 3. ``user.is_login_allowed`` (namespaces plan §5) must be True and **``user.is_staff``
    must be False** → otherwise ``None`` (log at info level).
 4. If the response carries a ``userHandle``, it must equal
@@ -609,7 +675,9 @@ Register it in ``settings.AUTHENTICATION_BACKENDS`` **after**
   ``passkey_limit``; ``passkeys_available``; ``current_rp_id``.
 * Table: name, account name (``user_name``), kind (``backup_eligible`` →
   "Synced passkey", else "Device-bound (e.g. security key)"), created, last
-  used; per row: rename (inline form) and delete (confirm). Rename/delete
+  used, algorithm (friendly label: "Post-quantum", "Standard" for ES384,
+  "Older" for legacy ones, with the technical name as tooltip; "Switched off,
+  can't be used to sign in" if disabled); per row: rename (inline form) and delete (confirm). Rename/delete
   work for every domain; adding only for the current one.
 * "Add passkey" button and, secondarily, "Add security key" (same flow, but
   passes ``hints: ["security-key"]`` to steer the browser straight to the
@@ -617,6 +685,10 @@ Register it in ``settings.AUTHENTICATION_BACKENDS`` **after**
   current password and an optional name, then run the registration flow.
   Disable both with an explanatory note when the limit for the current
   domain is reached or passkeys are unavailable on this host.
+* Passkeys with a legacy or disabled algorithm get a "Replace" action, which
+  runs the registration flow with ``replaces``. The provider decides which
+  algorithm it supports, so the new passkey may use the same one again; say so
+  afterwards instead of treating it as an error. No nagging or deadlines.
 * Help text, neutral and short: passkeys are optional and work alongside the
   password; register more than one (e.g. a phone and a security key); each
   password manager / device / security key holds one passkey per login;
@@ -675,7 +747,7 @@ names; zero/unknown AAGUID → generic name. Do not fetch anything at runtime.
   ``passkey_rp_name``.
 * ``MNUserAdmin``: add ``max_passkeys_per_domain`` to a "Passkeys" fieldset.
 * Add a ``WebAuthnCredentialInline`` (``TabularInline``) to ``MNUserAdmin``
-  showing ``rp_id``, ``name``, ``user_name``, ``backup_eligible``,
+  showing ``rp_id``, ``name``, ``user_name``, ``algorithm``, ``backup_eligible``,
   ``created_at``, ``last_used_at`` read-only; ``can_delete=True``, no add.
   This lets an administrator remove a lost authenticator for a user. Because
   ``mailauth`` must not import ``passkeys`` at module level in a way that
@@ -684,6 +756,9 @@ names; zero/unknown AAGUID → generic name. Do not fetch anything at runtime.
   ``MNUserAdmin.inlines`` be extended in
   ``passkeys.apps.PasskeysConfig.ready()``. Pick whichever is simpler and
   document it in a comment.
+* Management command ``passkeys algorithms``: number of passkeys and users per
+  algorithm, and how many users have only legacy ones, to judge the effect
+  before switching an algorithm off.
 * No passkey UI for staff themselves anywhere.
 * Optional: extend the ``user`` management command with
   ``max_passkeys_per_domain`` and the ``domain`` command with the three
@@ -710,6 +785,8 @@ inside authserver.
 * Exact expected origin; RP ID from ``Domain``; credential's stored
   ``rp_id`` must match.
 * Single-use, time-limited challenges bound to the session.
+* Disabled algorithms rejected at registration **and** login; the key's curve
+  must match its algorithm identifier.
 * Staff users, inactive users and sub-users of inactive owners rejected in
   the backend, not only in the UI.
 * User handle is random and never derived from the OIDC ``sub``.
@@ -735,7 +812,8 @@ inside authserver.
 
 Write a small **software authenticator** test helper
 (``passkeys/tests/softauthn.py``) that, given an RP ID, origin and
-challenge, creates an EC P-256 key with ``cryptography`` and produces valid
+challenge, creates a key with ``cryptography`` (P-256 by default; also P-384,
+Ed25519 and ML-DSA) and produces valid
 registration (``fmt: "none"`` attestation object via ``cbor2``) and
 authentication responses (authenticatorData with UP/UV/BE/BS flags and
 counter, clientDataJSON, signature). Make flags, counter, origin, RP ID and
@@ -780,7 +858,17 @@ Cover at least:
 11. Rename/delete only for own credentials (404 for someone else's).
 12. Dashboard lists credentials of all RP IDs grouped by domain.
 13. Login page renders the passkey button only when ``passkeys_available``.
-14. Existing password login tests still pass unchanged.
+14. Algorithms: registration and login work for ML-DSA-44, ML-DSA-65,
+    ML-DSA-87, ES384, EdDSA, ES256 and RS256; the options list them in the
+    order of §3.5; the stored ``algorithm`` matches the key. A disabled
+    algorithm is missing from the options and rejected at registration and at
+    login, and works again when re-enabled. A P-256 key labelled ``ES384`` is
+    rejected. Unknown names and disabling everything raise
+    ``ImproperlyConfigured``.
+15. Replace: works at the limit, keeps the name, deletes the old passkey only
+    after successful verification, and gives 404 for someone else's passkey or
+    another RP ID.
+16. Existing password login tests still pass unchanged.
 
 
 Phasing
@@ -789,7 +877,9 @@ Phasing
 1. **Phase 1 (passkey MVP):** dependency, ``passkeys`` app, model +
    migrations (``max_passkeys_per_domain``, ``webauthn_user_handle``,
    ``Domain`` passkey fields), login-alias session key, ``rp.py``, backend,
-   the four protocol endpoints, rename/delete (own + owner), login button
+   signature algorithms including the setting, "Replace" and the ``passkeys
+   algorithms`` command (§3.5), the four protocol endpoints, rename/delete
+   (own + owner), login button
    (modal flow only), dashboard tab, admin field + inline, tests.
 2. **Phase 2:** conditional mediation (autofill) on the login page, AAGUID
    names, "Add security key" hint button, Signal API calls.
