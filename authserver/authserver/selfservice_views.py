@@ -29,13 +29,14 @@ DASHBOARD_TAB_MAILING_LISTS = "mailing-lists"
 DASHBOARD_TAB_SERVICE_USERS = "service-users"
 DASHBOARD_TAB_EMAIL_AGENT_TOKENS = "email-agent-tokens"
 DASHBOARD_TAB_SUBUSERS = "logins"
-VALID_DASHBOARD_TABS = {
+# all tabs, in display order
+VALID_DASHBOARD_TABS = [
     DASHBOARD_TAB_ALIASES,
     DASHBOARD_TAB_MAILING_LISTS,
+    DASHBOARD_TAB_SUBUSERS,
     DASHBOARD_TAB_SERVICE_USERS,
     DASHBOARD_TAB_EMAIL_AGENT_TOKENS,
-    DASHBOARD_TAB_SUBUSERS,
-}
+]
 # sub-users can't manage aliases, mailing lists or sub-users
 SUBUSER_DASHBOARD_TABS = [
     DASHBOARD_TAB_SERVICE_USERS,
@@ -133,10 +134,7 @@ class DashboardContextMixin:
         ]
 
     def get_available_tabs(self, user: MNUser) -> list[str]:
-        if user.is_subuser:
-            return SUBUSER_DASHBOARD_TABS
-        return [DASHBOARD_TAB_ALIASES, DASHBOARD_TAB_MAILING_LISTS, DASHBOARD_TAB_SUBUSERS,
-                DASHBOARD_TAB_SERVICE_USERS, DASHBOARD_TAB_EMAIL_AGENT_TOKENS]
+        return SUBUSER_DASHBOARD_TABS if user.is_subuser else VALID_DASHBOARD_TABS
 
     def get_active_tab(self, request: HttpRequest, active_tab: Optional[str] = None) -> str:
         available = self.get_available_tabs(cast(MNUser, request.user))
