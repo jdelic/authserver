@@ -108,13 +108,12 @@ class SPAPIInstallTests(TestCase):
             return bool(cursor.fetchone()[0])
 
     def test_reinstalling_keeps_who_may_execute_the_functions(self) -> None:
+        # uses predefined PostgreSQL roles, because the test user may not be allowed to create roles
         call_command("spapi", "install")
         with connection.cursor() as cursor:
-            cursor.execute("CREATE ROLE spapi_test_mail")
-            cursor.execute("CREATE ROLE spapi_test_other")
             cursor.execute("REVOKE EXECUTE ON FUNCTION authserver_get_credentials(varchar) FROM PUBLIC")
-        call_command("spapi", "grant", "spapi_test_mail")
+        call_command("spapi", "grant", "pg_monitor")
 
         call_command("spapi", "install")
-        self.assertTrue(self.can_execute("spapi_test_mail"))
-        self.assertFalse(self.can_execute("spapi_test_other"))
+        self.assertTrue(self.can_execute("pg_monitor"))
+        self.assertFalse(self.can_execute("pg_signal_backend"))
