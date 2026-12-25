@@ -38,6 +38,14 @@ class ClientPermissionValidator(OAuth2Validator):
         "groups": "profile",
     })
 
+    # oauthlib calls these for prompt=none, but it doesn't know the user. ScopeValidationAuthView returns the
+    # login_required, consent_required and access_denied errors instead.
+    def validate_silent_login(self, request: Any) -> bool:
+        return True
+
+    def validate_silent_authorization(self, request: Any) -> bool:
+        return True
+
     def validate_refresh_token(self, refresh_token: str, client: MNApplication,
                                request: AuthenticatedHttpRequest, *args: Any, **kwargs: Any) -> bool:
         res = super().validate_refresh_token(refresh_token, client, request, *args, **kwargs)

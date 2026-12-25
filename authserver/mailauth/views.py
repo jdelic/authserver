@@ -18,6 +18,7 @@ from django.utils.cache import add_never_cache_headers
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
+from oauth2_provider.exceptions import OAuthToolkitError
 from oauth2_provider.forms import AllowForm
 from oauth2_provider.models import get_application_model
 from oauth2_provider.views import ProtectedResourceView
@@ -27,6 +28,8 @@ from oauth2_provider.views.base import AuthorizationView
 from oauth2_provider.settings import oauth2_settings
 from django_ratelimit.decorators import ratelimit
 from jwcrypto import jwk
+from oauthlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
+from oauthlib.openid.connect.core.exceptions import ConsentRequired
 
 from dockerauth.jwtutils import JWTViewHelperMixin
 from mailauth.models import MNApplication, UnresolvableUserException, Domain
@@ -115,6 +118,11 @@ class ScopeValidationAuthView(AuthorizationView):
 
         return super().form_valid(form)
 
+    def _send_error(self, error_class: type[OAuth2Error]) -> HttpResponse:
+        error = OAuthToolkitError(error=error_class(state=self.oauth2_data["state"]),
+                                  redirect_uri=self.oauth2_data["redirect_uri"])
+        return self.error_response(error, self.oauth2_data["application"])
+
     def get(self, request: AuthenticatedHttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         _log.debug("ScopeValidationAuthView.get()")
         # super.get will initialize self.oauth2_data and now we can do additional validation
@@ -132,6 +140,10 @@ class ScopeValidationAuthView(AuthorizationView):
         _log.debug("missing_permissions: %s (%s)" %
                    (",".join([m.permission_name for m in missing_permissions if m.permission_name is not None]),
                     bool(missing_permissions)))
+
+        if "none" in request.GET.get("prompt", "").split():
+            # the client doesn't want the user to see a page (OpenID Connect Core 1.0 section 3.1.2.1)
+            return self._send_error(AccessDeniedError if missing_permissions else ConsentRequired)
 
         if missing_permissions:
             return render(
