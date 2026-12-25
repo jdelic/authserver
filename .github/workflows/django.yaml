@@ -16,6 +16,18 @@ jobs:
             max-parallel: 4
             matrix:
                 python-version: ["3.13"]
+        services:
+            postgres:
+                image: postgres:19
+                env:
+                    POSTGRES_PASSWORD: postgres
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U postgres"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
         env:
             SECRET_KEY: "secretsekrit"
         steps:
@@ -41,14 +53,15 @@ jobs:
 #                  mypy --ignore-missing-imports --install-types --non-interactive
 #                  --follow-imports=skip --disallow-untyped-calls --disallow-untyped-defs
 #                  authserver
-            - name: Start PostgreSQL
-              run: |
-                  sudo systemctl start postgresql.service
-                  pg_isready
             - name: Set up PostgreSQL
+              env:
+                  PGHOST: 127.0.0.1
+                  PGUSER: postgres
+                  PGPASSWORD: postgres
               run: |
-                  sudo -u postgres psql --command="CREATE USER authserver WITH CREATEDB LOGIN PASSWORD 'authserver'" --command="\du"
-                  sudo -u postgres createdb -O authserver -p 5432 authserver
+                  psql --command="SELECT version()"
+                  psql --command="CREATE USER authserver WITH CREATEDB LOGIN PASSWORD 'authserver'" --command="\du"
+                  createdb -O authserver authserver
             - name: Run Tests
               run: |
                   mkdir -p .envdir
