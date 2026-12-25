@@ -61,8 +61,7 @@ def find_base_alias(mailprefix: str, domain: Union["Domain", int, None],
                     exclude_pk: Optional[int] = None) -> Optional["EmailAlias"]:
     """
     Returns the base alias whose namespace ``mailprefix`` belongs to on ``domain``, or None if the
-    prefix is a base prefix itself or no such base alias exists. Matching is exact (case-sensitive),
-    like mail routing.
+    prefix is a base prefix itself or no such base alias exists. Upper/lower case is ignored.
     """
     from mailauth.models import EmailAlias
 
@@ -71,7 +70,8 @@ def find_base_alias(mailprefix: str, domain: Union["Domain", int, None],
     if ext is None or domain_id is None:
         return None
 
-    qs = EmailAlias.objects.select_related("user", "domain").filter(mailprefix=base_prefix, domain_id=domain_id)
+    qs = EmailAlias.objects.select_related("user", "domain").filter(mailprefix__iexact=base_prefix,
+                                                                          domain_id=domain_id)
     if exclude_pk is not None:
         qs = qs.exclude(pk=exclude_pk)
     return qs.first()
@@ -127,6 +127,6 @@ def namespace_aliases(base: "EmailAlias") -> "QuerySet[EmailAlias]":
 
     return EmailAlias.objects.filter(
         domain_id=base.domain_id,
-        mailprefix__startswith=base.mailprefix + DASHEXT_SEPARATOR,
+        mailprefix__istartswith=base.mailprefix + DASHEXT_SEPARATOR,
     )
 

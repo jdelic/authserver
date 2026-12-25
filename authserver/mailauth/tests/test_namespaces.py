@@ -13,6 +13,7 @@ from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
 
+from authserver.selfservice_forms import EmailAliasCreateForm
 from mailauth import models, namespaces
 from mailauth.auth import UnixCryptCompatibleSHA256Hasher
 from mailauth.utils import generate_rsa_key
@@ -90,6 +91,35 @@ class NamespaceFixtureMixin(FastHasherMixin):
 
     def make_permission(self, name: str) -> models.MNApplicationPermission:
         return models.MNApplicationPermission.objects.create(name=name, permission_name=name)
+
+
+class CaseInsensitiveAliasTests(NamespaceFixtureMixin, TestCase):
+    def setUp(self) -> None:
+        self.create_fixtures()
+
+    def test_aliases_differing_only_in_case_are_rejected(self) -> None:
+        other, _ = self.make_main_user("other")
+        with self.assertRaisesMessage(ValidationError, "already exists"):
+            models.EmailAlias(mailprefix="Jonas", domain=self.domain, user=other).full_clean()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            models.EmailAlias.objects.create(mailprefix="Jonas", domain=self.domain, user=other)
+
+    def test_self_service_rejects_alias_differing_only_in_case(self) -> None:
+        other, _ = self.make_main_user("other")
+        form = EmailAliasCreateForm(other, {"mailprefix": "JONAS", "domain": self.domain.pk})
+        self.assertFalse(form.is_valid())
+        self.assertIn("already exists", str(form.errors))
+
+    def test_namespace_matching_ignores_case(self) -> None:
+        other, _ = self.make_main_user("other")
+        with self.assertRaisesMessage(ValidationError, "belongs to another user"):
+            models.EmailAlias(mailprefix="Jonas-x", domain=self.domain, user=other).full_clean()
+
+        label = models.EmailAlias(mailprefix="Jonas-x", domain=self.domain, user=self.owner)
+        label.full_clean()
+        label.save()
+        self.owner.full_clean()
+        self.assertEqual([label], list(namespaces.namespace_aliases(self.owner_alias)))
 
 
 class SplitPrefixTests(TestCase):

@@ -184,12 +184,62 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
         # tearDown cleans up with the pre-migration models
         self.migrate(MIGRATE_FROM)
 
-    def test_pre_upgrade_check_mentions_permission_limits_of_linked_subusers(self) -> None:
+    def test_namespaces_ignore_case(self) -> None:
         self.user("jonas", "jonas")
-        self.user("jonas-failsafe", "jonas-failsafe")
-        _, out, _ = self.run_pre_upgrade_check()
-        self.assertIn("jonas-failsafe keeps only the permissions and groups that jonas has, too, and can only log "
-                      "in while jonas is active", out)
+        failsafe = self.user("failsafe", "Jonas-failsafe")
+        ci1 = self.user("ci-reg-1", "ci-reg-1")
+        ci2 = self.user("ci-reg-2", "CI-reg-2")
+
+        self.migrate(MIGRATE_TO)
+        from mailauth import models
+        self.assertEqual([failsafe.pk], list(models.EmailAlias.objects.get(mailprefix="jonas")
+                                             .namespace_members.values_list("pk", flat=True)))
+        self.assertEqual({ci1.pk, ci2.pk}, set(models.EmailAlias.objects.get(mailprefix__iexact="ci")
+                                               .namespace_members.values_list("pk", flat=True)))
+        with redirect_stderr(StringIO()):
+            call_command("namespaces", "check", stderr=StringIO())
+        self.migrate(MIGRATE_FROM)
+
+    def test_lists_permissions_and_groups_lost_by_linked_subusers(self) -> None:
+        Permission = self.apps.get_model("mailauth", "MNApplicationPermission")
+        Group = self.apps.get_model("mailauth", "MNGroup")
+        perms = {n: Permission.objects.create(name=n, permission_name=n)
+                 for n in ["shared", "direct", "via-group", "owner-only"]}
+        lost_group, shared_group = Group.objects.create(name="ops"), Group.objects.create(name="staff")
+        lost_group.group_permissions.add(perms["via-group"], perms["shared"])
+
+        jonas = self.user("jonas", "jonas")
+        jonas.app_permissions.add(perms["shared"], perms["owner-only"])
+        jonas.app_groups.add(shared_group)
+        failsafe = self.user("jonas-failsafe", "jonas-failsafe")
+        failsafe.app_permissions.add(perms["direct"])
+        failsafe.app_groups.add(lost_group, shared_group)
+        same = self.user("jonas-same", "jonas-same")
+        same.app_permissions.add(perms["shared"])
+        ci = self.user("ci-x", "ci-x")
+        ci.app_permissions.add(perms["direct"])
+
+        code, out, err = self.run_pre_upgrade_check()
+        self.assertEqual(0, code, err)
+        self.assertEqual([
+            "  - loses permission direct (id %s)" % perms["direct"].pk,
+            "  - loses permission via-group (id %s)" % perms["via-group"].pk,
+            "  - loses group ops (id %s)" % lost_group.pk,
+            "  - keeps all its permissions and groups",
+        ], [line for line in out.splitlines() if " loses " in line or " keeps " in line])
+
+        migration_out = StringIO()
+        with redirect_stdout(migration_out):
+            MigrationExecutor(connection).migrate(MIGRATE_TO)
+        self.assertIn("loses permission via-group (id %s)" % perms["via-group"].pk, migration_out.getvalue())
+
+        # the prediction matches what the code does after the migration
+        from mailauth import models
+        user = models.MNUser.objects.get(pk=failsafe.pk)
+        self.assertEqual({"direct", "via-group"},
+                         {p.permission_name for p in user.get_ineffective_app_permissions()})
+        self.assertEqual(["ops"], [g.name for g in user.get_ineffective_app_groups()])
+        self.migrate(MIGRATE_FROM)
 
     def test_blocking_rows_make_the_migration_fail_without_changes(self) -> None:
         mlist = self.MailingList.objects.create(name="list", addresses=["a@example.org"])
@@ -219,17 +269,12 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
             self.user("jonas", "jonas")
             self.user("mallory", "jonas-mallory", "mallory")
 
-        def base_differs_in_case() -> None:
+        def aliases_differ_only_in_case() -> None:
             self.user("jonas", "jonas")
-            self.user("failsafe", "Jonas-failsafe")
-
-        def missing_bases_differ_in_case() -> None:
-            self.user("ci-reg-1", "ci-reg-1")
-            self.user("ci-reg-2", "CI-reg-2")
+            self.user("mallory", "Jonas")
 
         cases = [
-            (base_differs_in_case, "Jonas-failsafe@example.com (case a)", "rename the alias"),
-            (missing_bases_differ_in_case, "CI-reg-2@example.com (case a)", "rename the alias"),
+            (aliases_differ_only_in_case, "Jonas@example.com (case g)", "rename"),
             (staff_in_reserved_group, "ci-reg-2@example.com (case a)", "remove staff/superuser status"),
             (owner_alias_as_delivery, "jonas-main@example.com (case c)", "set the user's delivery mailbox to "
                                                                          "jonas@example.com"),

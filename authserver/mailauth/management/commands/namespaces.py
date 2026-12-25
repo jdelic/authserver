@@ -47,7 +47,7 @@ class Command(BaseCommand):
             users = [_namespace_migration.UserRow(*row) for row in cur.fetchall()]
 
         plan = _namespace_migration.analyze(aliases, users)
-        summary = _namespace_migration.format_plan(plan, users)
+        summary = _namespace_migration.format_plan(plan, users, _namespace_migration.load_grants(connection))
         if summary:
             self.stdout.write("The namespaces migration will:\n%s\n" % summary)
         else:

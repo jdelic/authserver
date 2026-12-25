@@ -12,6 +12,7 @@ from django.db import models, transaction
 from typing import Any, Dict, Optional, Set, Iterable, List, cast, Union
 
 from django.db.models import Manager, Q
+from django.db.models.functions import Upper
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -143,6 +144,14 @@ class EmailAlias(models.Model):
                     Q(user__isnull=True, forward_to__isnull=False) |
                     Q(user__isnull=True, forward_to__isnull=True, blacklisted=True)
                 ),
+            ),
+            # Aliases that differ only in case are the same alias. Upper() is what __iexact lookups use in
+            # PostgreSQL, so they can use this constraint's index. unique_together stays for exact lookups.
+            models.UniqueConstraint(
+                Upper("mailprefix"), "domain",
+                name="emailalias_unique_ignoring_case",
+                violation_error_message="An alias with this mail prefix and domain already exists (upper and lower "
+                                        "case are the same).",
             ),
         ]
 
@@ -580,7 +589,7 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.Permissi
                                                  "user owns %s." % ", ".join(sorted(a.address for a in own_aliases)))
                 for alias in own_aliases:
                     base_prefix, ext = namespaces.split_prefix(alias.mailprefix)
-                    if ext is None or base_prefix != ns.mailprefix or alias.domain_id != ns.domain_id:
+                    if ext is None or base_prefix.lower() != ns.mailprefix.lower() or alias.domain_id != ns.domain_id:
                         add_error('namespace_alias', "%s is not in the namespace of %s." % (alias.address, ns.address))
 
             if self.delivery_mailbox_id is not None:
@@ -588,7 +597,7 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.Permissi
                 base_prefix, ext = namespaces.split_prefix(dm.mailprefix)
                 if dm.user_id != self.pk:
                     add_error('delivery_mailbox', "The delivery mailbox must be an alias owned by this user.")
-                elif ext is None or base_prefix != ns.mailprefix or dm.domain_id != ns.domain_id:
+                elif ext is None or base_prefix.lower() != ns.mailprefix.lower() or dm.domain_id != ns.domain_id:
                     add_error('delivery_mailbox', "A sub-user's delivery mailbox must be an address in the "
                                                   "namespace of %s (e.g. %s-name@%s)." %
                               (ns.address, ns.mailprefix, ns.domain.name))
@@ -687,7 +696,7 @@ def delete_owner_aliases_with_base_alias(sender: Any, instance: EmailAlias, **kw
     EmailAlias.objects.filter(
         user_id=instance.user_id,
         domain_id=instance.domain_id,
-        mailprefix__startswith=instance.mailprefix + namespaces.DASHEXT_SEPARATOR,
+        mailprefix__istartswith=instance.mailprefix + namespaces.DASHEXT_SEPARATOR,
         # never delete a user through its delivery mailbox from here
         mnuser__isnull=True,
     ).delete()

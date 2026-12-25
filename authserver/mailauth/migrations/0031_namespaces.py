@@ -3,7 +3,7 @@ Dashext namespaces and sub-users.
 
 Adds ``MNUser.namespace_alias``, links existing dashext logins to their namespace where that is
 unambiguous (creating a missing base alias as a blacklisted *reserved* alias) and adds the
-``emailalias_user_list_or_reserved`` check constraint. Every other row that violates the namespace rules
+``emailalias_user_list_or_reserved`` and ``emailalias_unique_ignoring_case`` constraints. Every other row that violates the namespace rules
 makes the migration fail with a list of the rows and how to fix them. The migration is atomic: on failure
 the database is left exactly as before.
 
@@ -18,6 +18,7 @@ from collections import Counter, defaultdict
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import django.db.models.deletion
+import django.db.models.functions.text
 from django.db import migrations, models
 
 
@@ -53,6 +54,11 @@ class ReservedBase(NamedTuple):
     members: List[AliasRow]
 
 
+class Grants(NamedTuple):
+    permissions: Dict[int, str]  # id -> permission_name, direct and via groups
+    groups: Dict[int, str]  # id -> name
+
+
 class NamespacePlan(NamedTuple):
     reserved_bases: List[ReservedBase]
     links: List[Tuple[AliasRow, AliasRow]]  # (sub-user's alias, existing base alias)
@@ -81,7 +87,11 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
     """
     users_by_id = {u.uuid: u for u in users}
     alias_count = Counter(a.user_id for a in aliases if a.user_id is not None)
-    by_key = {(a.mailprefix, a.domain_id): a for a in aliases}
+    # upper/lower case is ignored in mail prefixes
+    by_key = {(a.mailprefix.lower(), a.domain_id): a for a in aliases}
+    spellings = defaultdict(list)  # type: Dict[Tuple[str, int], List[AliasRow]]
+    for a in aliases:
+        spellings[(a.mailprefix.lower(), a.domain_id)].append(a)
 
     reserved_kept = []  # type: List[AliasRow]
     links = []  # type: List[Tuple[AliasRow, AliasRow]]
@@ -110,6 +120,15 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
     for alias in sorted(aliases, key=lambda a: (a.domain_name, a.mailprefix)):
         base_prefix, ext = _split(alias.mailprefix)
         address = _address(alias)
+
+        duplicates = [a for a in spellings[(alias.mailprefix.lower(), alias.domain_id)] if a.id != alias.id]
+        if duplicates:
+            blocking.append(BlockingRow(
+                address, "g", "it differs from %s only in upper/lower case" %
+                              ", ".join(sorted(_address(a) for a in duplicates)),
+                "keep one of them and rename or delete the others (deleting a user's delivery mailbox also deletes "
+                "the user)"))
+            continue
 
         if "+" in alias.mailprefix:
             blocking.append(BlockingRow(
@@ -145,9 +164,9 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
                 "delete the alias or assign it to the owner of %s@%s" % (base_prefix, alias.domain_name)))
             continue
 
-        base = by_key.get((base_prefix, alias.domain_id))
+        base = by_key.get((base_prefix.lower(), alias.domain_id))
         if base is None:
-            missing_bases[(base_prefix, alias.domain_id)].append(alias)
+            missing_bases[(base_prefix.lower(), alias.domain_id)].append(alias)
             continue
 
         base_address = _address(base)
@@ -185,28 +204,11 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
                               "because %s" % (base_address, base_owner, result[0]),
                 result[1]))
 
-    # Logins match aliases case-insensitively, so creating a reserved alias that differs from another alias only
-    # in case would break that alias's login.
-    prefix_spellings = defaultdict(set)  # type: Dict[Tuple[str, int], Set[str]]
-    for prefix, domain_id in list(by_key) + list(missing_bases):
-        prefix_spellings[(prefix.lower(), domain_id)].add(prefix)
-
     reserved_bases = []  # type: List[ReservedBase]
     for (base_prefix, domain_id), members in sorted(missing_bases.items(),
                                                     key=lambda i: (i[1][0].domain_name, i[0][0])):
         owner_fix = "create %s@%s for the user who should own this namespace and give the alias to them" % (
             base_prefix, members[0].domain_name)
-        other_spellings = prefix_spellings[(base_prefix.lower(), domain_id)] - {base_prefix}
-        if other_spellings:
-            others = ", ".join("%s@%s" % (p, members[0].domain_name) for p in sorted(other_spellings))
-            for member in members:
-                blocking.append(BlockingRow(
-                    _address(member), "a",
-                    "its base alias %s@%s doesn't exist and can't be created as a reserved alias because it differs "
-                    "from %s only in upper/lower case" % (base_prefix, member.domain_name, others),
-                    "rename the alias so its part before the '-' is spelled the same, or delete it"))
-            continue
-
         problems = [(m, subuser_candidate_problem(m, owner_fix)) for m in members]
         if all(p is None for _, p in problems):
             reserved_bases.append(ReservedBase(base_prefix, domain_id, members[0].domain_name, members))
@@ -234,7 +236,48 @@ def format_blocking(blocking: List[BlockingRow]) -> str:
     return "\n".join(lines)
 
 
-def format_plan(plan: NamespacePlan, users: List[UserRow]) -> str:
+def load_grants(connection: Any) -> Dict[Any, Grants]:
+    """
+    The application permissions and groups of all users by user id. Only reads tables and columns that exist
+    before the migration.
+    """
+    grants = defaultdict(lambda: Grants({}, {}))  # type: Dict[Any, Grants]
+    with connection.cursor() as cur:
+        cur.execute("""
+            SELECT "up".mnuser_id, "perm".id, "perm".permission_name
+                FROM mailauth_mnuser_app_permissions AS "up"
+                JOIN mailauth_mnapplicationpermission AS "perm" ON "perm".id="up".mnapplicationpermission_id
+            UNION
+            SELECT "ug".mnuser_id, "perm".id, "perm".permission_name
+                FROM mailauth_mnuser_app_groups AS "ug"
+                JOIN mailauth_mngroup_group_permissions AS "gp" ON "gp".mngroup_id="ug".mngroup_id
+                JOIN mailauth_mnapplicationpermission AS "perm" ON "perm".id="gp".mnapplicationpermission_id
+        """)
+        for user_id, permission_id, permission_name in cur.fetchall():
+            grants[user_id].permissions[permission_id] = permission_name
+        cur.execute("""
+            SELECT "ug".mnuser_id, "group".id, "group".name
+                FROM mailauth_mnuser_app_groups AS "ug" JOIN mailauth_mngroup AS "group" ON "group".id="ug".mngroup_id
+        """)
+        for user_id, group_id, group_name in cur.fetchall():
+            grants[user_id].groups[group_id] = group_name
+    return grants
+
+
+def _format_lost_grants(user: Grants, owner: Grants) -> List[str]:
+    """
+    Sub-users only have permissions and groups that their namespace owner has, too.
+    """
+    lines = []
+    for kind, own, allowed in [("permission", user.permissions, owner.permissions),
+                               ("group", user.groups, owner.groups)]:
+        for pk, name in sorted(own.items(), key=lambda i: i[1]):
+            if pk not in allowed:
+                lines.append("  - loses %s %s (id %s)" % (kind, name, pk))
+    return lines or ["  - keeps all its permissions and groups"]
+
+
+def format_plan(plan: NamespacePlan, users: List[UserRow], grants: Dict[Any, Grants]) -> str:
     users_by_id = {u.uuid: u for u in users}
     lines = []
 
@@ -254,8 +297,9 @@ def format_plan(plan: NamespacePlan, users: List[UserRow]) -> str:
         owner = users_by_id[base.user_id].identifier
         lines.append("Link sub-user %s to namespace %s (its mail credentials will open the mailbox of %s)" % (
             describe(alias), _address(base), owner))
-        lines.append("  - %s keeps only the permissions and groups that %s has, too, and can only log in while %s "
-                     "is active" % (users_by_id[alias.user_id].identifier, owner, owner))
+        lines.append("  - can only log in while %s is active" % owner)
+        none = Grants({}, {})
+        lines += _format_lost_grants(grants.get(alias.user_id, none), grants.get(base.user_id, none))
     for alias in plan.reserved_kept:
         lines.append("Keep %s as a reserved alias" % _address(alias))
     return "\n".join(lines)
@@ -294,7 +338,7 @@ def forwards(apps: Any, schema_editor: Any) -> None:
     for alias, base_row in plan.links:
         MNUser.objects.filter(uuid=alias.user_id).update(namespace_alias_id=base_row.id)
 
-    summary = format_plan(plan, users)
+    summary = format_plan(plan, users, load_grants(schema_editor.connection))
     if summary:
         sys.stdout.write("\n" + summary + "\n")
 
@@ -356,6 +400,15 @@ class Migration(migrations.Migration):
                     models.Q(('blacklisted', True), ('forward_to__isnull', True), ('user__isnull', True))
                 ),
                 name='emailalias_user_list_or_reserved',
+            ),
+        ),
+        migrations.AddConstraint(
+            model_name='emailalias',
+            constraint=models.UniqueConstraint(
+                django.db.models.functions.text.Upper('mailprefix'), models.F('domain'),
+                name='emailalias_unique_ignoring_case',
+                violation_error_message='An alias with this mail prefix and domain already exists (upper and lower '
+                                        'case are the same).',
             ),
         ),
     ]

@@ -567,8 +567,9 @@ is transactional, so a failure leaves the database exactly as before):
      alias of a non-staff, non-superuser ``MNUser`` and the base is a user
      alias of a main user. (``jonas-failsafe@maurus.net`` → namespace
      ``jonas@maurus.net``.)
-   - **a, but the base differs from another alias only in case** → blocking:
-     logins ignore case, a second spelling would break the existing login.
+   - **g: aliases that differ only in case** → blocking. Namespace matching
+     ignores case, and the ``emailalias_unique_ignoring_case`` constraint
+     rejects such aliases from this release on.
    - **c** → nothing to do; it is a valid owner alias — unless it is the
      owner's ``delivery_mailbox`` (blocking, see below).
    - **f with** ``blacklisted=True`` and a base prefix → nothing to do; it
@@ -591,7 +592,10 @@ is transactional, so a failure leaves the database exactly as before):
    - Print a summary of reserved aliases created and users linked, naming
      for each linked user whose mailbox its mail credentials will open
      after the migration (the owner's, §6; none for reserved aliases).
-3. ``AddConstraint`` ``emailalias_user_list_or_reserved``.
+   - For each user linked to an owner, also list the permissions and groups it
+     loses because the owner doesn't have them, by name and id.
+3. ``AddConstraint`` ``emailalias_user_list_or_reserved`` and
+   ``emailalias_unique_ignoring_case``.
 
 Reverse: remove the constraint, clear ``namespace_alias``, delete the
 reserved aliases the forward step created (they are exactly the reserved
