@@ -45,7 +45,7 @@ class DKIMSignerServer(SaneSMTPServer):
             mfdomain = mailfrom.split("@", 1)[1]
 
             try:
-                dom = Domain.objects.get(name=mfdomain)
+                dom = Domain.objects.get(name__iexact=mfdomain)
             except Domain.DoesNotExist:
                 _log.debug("Unknown domain: %s (%s)", mfdomain, mailfrom)
             except OperationalError:
