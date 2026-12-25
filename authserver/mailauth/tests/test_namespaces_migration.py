@@ -166,6 +166,31 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
         )
         self.assertEqual(routing_before, self.resolve_all(addresses))
 
+    def test_links_subusers_to_an_existing_reserved_alias(self) -> None:
+        self.EmailAlias.objects.create(mailprefix="ci", domain=self.domain, blacklisted=True)
+        ci1 = self.user("ci-reg-1", "ci-reg-1")
+
+        code, out, err = self.run_pre_upgrade_check()
+        self.assertEqual(0, code, err)
+        self.assertIn("Link sub-user ci-reg-1@example.com (user ci-reg-1) to reserved namespace ci@example.com "
+                      "(its mail credentials will have no mailbox)", out)
+
+        self.migrate(MIGRATE_TO)
+        from mailauth import models
+        base = models.EmailAlias.objects.get(mailprefix="ci")
+        self.assertTrue(base.is_reserved)
+        self.assertEqual([ci1.pk], list(base.namespace_members.values_list("pk", flat=True)))
+
+        # tearDown cleans up with the pre-migration models
+        self.migrate(MIGRATE_FROM)
+
+    def test_pre_upgrade_check_mentions_permission_limits_of_linked_subusers(self) -> None:
+        self.user("jonas", "jonas")
+        self.user("jonas-failsafe", "jonas-failsafe")
+        _, out, _ = self.run_pre_upgrade_check()
+        self.assertIn("jonas-failsafe keeps only the permissions and groups that jonas has, too, and can only log "
+                      "in while jonas is active", out)
+
     def test_blocking_rows_make_the_migration_fail_without_changes(self) -> None:
         mlist = self.MailingList.objects.create(name="list", addresses=["a@example.org"])
 
@@ -194,7 +219,17 @@ class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):
             self.user("jonas", "jonas")
             self.user("mallory", "jonas-mallory", "mallory")
 
+        def base_differs_in_case() -> None:
+            self.user("jonas", "jonas")
+            self.user("failsafe", "Jonas-failsafe")
+
+        def missing_bases_differ_in_case() -> None:
+            self.user("ci-reg-1", "ci-reg-1")
+            self.user("ci-reg-2", "CI-reg-2")
+
         cases = [
+            (base_differs_in_case, "Jonas-failsafe@example.com (case a)", "rename the alias"),
+            (missing_bases_differ_in_case, "CI-reg-2@example.com (case a)", "rename the alias"),
             (staff_in_reserved_group, "ci-reg-2@example.com (case a)", "remove staff/superuser status"),
             (owner_alias_as_delivery, "jonas-main@example.com (case c)", "set the user's delivery mailbox to "
                                                                          "jonas@example.com"),

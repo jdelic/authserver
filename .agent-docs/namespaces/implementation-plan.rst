@@ -2,7 +2,7 @@ Implementation plan: dashext namespaces and sub-users (user-model refactor)
 ===========================================================================
 
 :Date: 2026-11-30
-:Status: PLANNED — not implemented
+:Status: IMPLEMENTED (phases 1 and 2)
 :Revised: 2026-12-02 — rules 8 and 9 removed (see "Removed rules" in §3)
 
 This plan makes ownership of dashext addresses (``p-x@d``) explicit: the
@@ -452,8 +452,9 @@ In ``mailauth/management/commands/spapi.py``:
   Server-side validation rejects anything outside these sets (never trust
   the submitted choices).
 * Django admin: unrestricted (admins may grant anything).
-* Removing a permission from the owner does **not** cascade to sub-users
-  (see open questions).
+* A sub-user's effective permissions and groups are its own intersected with
+  its owner's, in Python and in ``authserver_check_user_permission``. Removing
+  a permission from the owner therefore also removes it from the sub-users.
 
 8. Self-service UI
 ------------------
@@ -566,6 +567,8 @@ is transactional, so a failure leaves the database exactly as before):
      alias of a non-staff, non-superuser ``MNUser`` and the base is a user
      alias of a main user. (``jonas-failsafe@maurus.net`` → namespace
      ``jonas@maurus.net``.)
+   - **a, but the base differs from another alias only in case** → blocking:
+     logins ignore case, a second spelling would break the existing login.
    - **c** → nothing to do; it is a valid owner alias — unless it is the
      owner's ``delivery_mailbox`` (blocking, see below).
    - **f with** ``blacklisted=True`` and a base prefix → nothing to do; it
@@ -710,9 +713,5 @@ Open questions
          AND b.mailprefix = split_part(a.mailprefix, '-', 1)
     WHERE a.mailprefix LIKE '%-%' OR a.mailprefix LIKE '%+%'
        OR (a.user_id IS NULL AND a.forward_to_id IS NULL);
-* **Permission revocation.** If an owner loses a permission, should sub-users
-  lose it too (intersect with the owner's permissions at check time, in
-  Python *and* in ``authserver_check_user_permission``), or is the
-  grant-time check enough?
 * **Sub-users with more than one alias** (rule 3 currently says exactly
   one). Relax later if a use case appears.

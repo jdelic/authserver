@@ -15,7 +15,7 @@ This module must not import ``mailauth.namespaces``: it carries its own copy of 
 import re
 import sys
 from collections import Counter, defaultdict
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import django.db.models.deletion
 from django.db import migrations, models
@@ -185,11 +185,28 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
                               "because %s" % (base_address, base_owner, result[0]),
                 result[1]))
 
+    # Logins match aliases case-insensitively, so creating a reserved alias that differs from another alias only
+    # in case would break that alias's login.
+    prefix_spellings = defaultdict(set)  # type: Dict[Tuple[str, int], Set[str]]
+    for prefix, domain_id in list(by_key) + list(missing_bases):
+        prefix_spellings[(prefix.lower(), domain_id)].add(prefix)
+
     reserved_bases = []  # type: List[ReservedBase]
     for (base_prefix, domain_id), members in sorted(missing_bases.items(),
                                                     key=lambda i: (i[1][0].domain_name, i[0][0])):
         owner_fix = "create %s@%s for the user who should own this namespace and give the alias to them" % (
             base_prefix, members[0].domain_name)
+        other_spellings = prefix_spellings[(base_prefix.lower(), domain_id)] - {base_prefix}
+        if other_spellings:
+            others = ", ".join("%s@%s" % (p, members[0].domain_name) for p in sorted(other_spellings))
+            for member in members:
+                blocking.append(BlockingRow(
+                    _address(member), "a",
+                    "its base alias %s@%s doesn't exist and can't be created as a reserved alias because it differs "
+                    "from %s only in upper/lower case" % (base_prefix, member.domain_name, others),
+                    "rename the alias so its part before the '-' is spelled the same, or delete it"))
+            continue
+
         problems = [(m, subuser_candidate_problem(m, owner_fix)) for m in members]
         if all(p is None for _, p in problems):
             reserved_bases.append(ReservedBase(base_prefix, domain_id, members[0].domain_name, members))
@@ -230,8 +247,15 @@ def format_plan(plan: NamespacePlan, users: List[UserRow]) -> str:
         for member in rb.members:
             lines.append("  - %s" % describe(member))
     for alias, base in plan.links:
+        if base.user_id is None:
+            lines.append("Link sub-user %s to reserved namespace %s (its mail credentials will have no mailbox)" % (
+                describe(alias), _address(base)))
+            continue
+        owner = users_by_id[base.user_id].identifier
         lines.append("Link sub-user %s to namespace %s (its mail credentials will open the mailbox of %s)" % (
-            describe(alias), _address(base), users_by_id[base.user_id].identifier))
+            describe(alias), _address(base), owner))
+        lines.append("  - %s keeps only the permissions and groups that %s has, too, and can only log in while %s "
+                     "is active" % (users_by_id[alias.user_id].identifier, owner, owner))
     for alias in plan.reserved_kept:
         lines.append("Keep %s as a reserved alias" % _address(alias))
     return "\n".join(lines)
