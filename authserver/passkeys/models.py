@@ -45,12 +45,8 @@ class WebAuthnCredential(models.Model):
         return "%s (%s)" % (self.name, self.rp_id)
 
     @property
-    def algorithm_info(self) -> Optional[algorithms.PasskeyAlgorithm]:
-        return algorithms.get_algorithm(self.algorithm)
-
-    @property
     def algorithm_name(self) -> str:
-        info = self.algorithm_info
+        info = algorithms.get_algorithm(self.algorithm)
         return info.name if info is not None else "COSE %s" % self.algorithm
 
     @property

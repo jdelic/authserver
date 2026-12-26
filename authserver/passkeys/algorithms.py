@@ -24,9 +24,6 @@ class InvalidPasskeyKey(Exception):
 class PasskeyAlgorithm:
     name: str
     cose: COSEAlgorithmIdentifier
-    label: str
-    # legacy algorithms still work; "passkeys algorithms" counts the users who depend on them
-    legacy: bool
     matches_key: Callable[[Any], bool]
 
 
@@ -40,17 +37,13 @@ def _is_type(key_type: type) -> Callable[[Any], bool]:
 
 # In order of preference: authenticators use the first one they support.
 ALGORITHMS = [
-    PasskeyAlgorithm("ML-DSA-44", COSEAlgorithmIdentifier.ML_DSA_44, "Post-quantum", False,
-                     _is_type(MLDSA44PublicKey)),
-    PasskeyAlgorithm("ML-DSA-65", COSEAlgorithmIdentifier.ML_DSA_65, "Post-quantum", False,
-                     _is_type(MLDSA65PublicKey)),
-    PasskeyAlgorithm("ML-DSA-87", COSEAlgorithmIdentifier.ML_DSA_87, "Post-quantum", False,
-                     _is_type(MLDSA87PublicKey)),
-    PasskeyAlgorithm("ES384", COSEAlgorithmIdentifier.ECDSA_SHA_384, "Standard", False, _is_curve(SECP384R1)),
-    PasskeyAlgorithm("EdDSA", COSEAlgorithmIdentifier.EDDSA, "Older", True, _is_type(Ed25519PublicKey)),
-    PasskeyAlgorithm("ES256", COSEAlgorithmIdentifier.ECDSA_SHA_256, "Older", True, _is_curve(SECP256R1)),
-    PasskeyAlgorithm("RS256", COSEAlgorithmIdentifier.RSASSA_PKCS1_v1_5_SHA_256, "Older", True,
-                     _is_type(RSAPublicKey)),
+    PasskeyAlgorithm("ML-DSA-44", COSEAlgorithmIdentifier.ML_DSA_44, _is_type(MLDSA44PublicKey)),
+    PasskeyAlgorithm("ML-DSA-65", COSEAlgorithmIdentifier.ML_DSA_65, _is_type(MLDSA65PublicKey)),
+    PasskeyAlgorithm("ML-DSA-87", COSEAlgorithmIdentifier.ML_DSA_87, _is_type(MLDSA87PublicKey)),
+    PasskeyAlgorithm("ES384", COSEAlgorithmIdentifier.ECDSA_SHA_384, _is_curve(SECP384R1)),
+    PasskeyAlgorithm("EdDSA", COSEAlgorithmIdentifier.EDDSA, _is_type(Ed25519PublicKey)),
+    PasskeyAlgorithm("ES256", COSEAlgorithmIdentifier.ECDSA_SHA_256, _is_curve(SECP256R1)),
+    PasskeyAlgorithm("RS256", COSEAlgorithmIdentifier.RSASSA_PKCS1_v1_5_SHA_256, _is_type(RSAPublicKey)),
 ]
 
 

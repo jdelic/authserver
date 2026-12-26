@@ -910,6 +910,8 @@ Differences in the implementation
   passkey's counter changed while it was being verified.
 * **Replacing (§3.5, §7.2, §8.2):** there is no "Replace" action. It did the same
   as deleting a passkey and adding a new one, and was hard to explain.
+* **Algorithms (§3.5, §8.2):** they aren't classified as "legacy", "Older",
+  "Standard" or "Post-quantum" anywhere, only listed in order of preference.
 * **Passkey list (§8.2, §8.4):** instead of a friendly algorithm label, the
   dashboard shows the algorithm's name, where the passkey is stored and whether
   it's hardware-backed, as far as the browser and the authenticator report it.

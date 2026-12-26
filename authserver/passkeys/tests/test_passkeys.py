@@ -546,10 +546,9 @@ class AlgorithmTests(PasskeyTestCase):
         with override_settings(PASSKEY_DISABLED_ALGORITHMS=["RS256"]):
             call_command("passkeys", "algorithms", stdout=out)
         lines = [line.split() for line in out.getvalue().splitlines()]
-        self.assertIn(["ML-DSA-44", "Post-quantum", "enabled", "1", "1"], lines)
-        self.assertIn(["ES256", "Older", "enabled", "3", "2"], lines)
-        self.assertIn(["RS256", "Older", "disabled", "0", "0"], lines)
-        self.assertIn("Users with passkeys: 2, with only older algorithms: 1", out.getvalue())
+        self.assertIn(["ML-DSA-44", "enabled", "1", "1"], lines)
+        self.assertIn(["ES256", "enabled", "3", "2"], lines)
+        self.assertIn(["RS256", "disabled", "0", "0"], lines)
 
 
 class AlgorithmSettingTests(SimpleTestCase):
