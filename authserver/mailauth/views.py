@@ -115,11 +115,10 @@ class ScopeValidationAuthView(AuthorizationView):
     def create_authorization_response(self, request: HttpRequest, scopes: str, credentials: Dict[str, Any],
                                       allow: bool) -> Any:
         """
-        Overrides ``OAuthLibMixin.create_authorization_response()``. The base class calls it from ``get()`` when
-        it skips the consent page, and from ``form_valid()`` when the user submits it, so every code is created here.
+        Overrides ``OAuthLibMixin.create_authorization_response()``. Every authorization code is created here.
         :param allow: ``True`` if the user authorized the application or the consent page was skipped, ``False`` if
-            they declined or ``form_valid()`` rejected them. ``True`` doesn't mean that they have the required
-            permissions. The base class passes it as a keyword argument, so it can't be renamed.
+            they declined or ``form_valid()`` rejected them. ``True`` however doesn't mean that they have the required
+            permissions.
         """
         if allow:
             app = get_application_model().objects.get(client_id=credentials["client_id"])
