@@ -8,9 +8,12 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 
 from passkeys import algorithms
+from passkeys.aaguids import PROVIDERS, PasskeyProvider
 
 
 _log = logging.getLogger(__name__)
+
+SECURITY_KEY_TRANSPORTS = {"usb", "nfc", "ble", "smart-card"}
 
 
 class WebAuthnCredential(models.Model):
@@ -55,9 +58,34 @@ class WebAuthnCredential(models.Model):
         return algorithms.is_enabled(self.algorithm)
 
     @property
-    def should_be_replaced(self) -> bool:
-        info = self.algorithm_info
-        return info is None or info.legacy or not self.is_algorithm_enabled
+    def provider(self) -> Optional[PasskeyProvider]:
+        return PROVIDERS.get(self.aaguid) if self.aaguid is not None else None
+
+    @property
+    def is_security_key(self) -> bool:
+        return (not self.backup_eligible and self.provider is None and bool(self.transports) and
+                SECURITY_KEY_TRANSPORTS.issuperset(self.transports))
+
+    @property
+    def is_hardware_backed(self) -> Optional[bool]:
+        """
+        What the browser and the authenticator report, which isn't verified. None if they don't tell.
+        """
+        if self.backup_eligible:
+            # the key can be copied to other devices
+            return False
+        if self.provider is not None:
+            return self.provider.hardware_backed
+        return True if self.is_security_key else None
+
+    @property
+    def stored_in(self) -> str:
+        if self.is_security_key:
+            return "Security key"
+        if self.backup_eligible:
+            name = self.provider.name if self.provider is not None else "Password manager"
+            return "%s, %s" % (name, "synced" if self.backup_state else "not synced yet")
+        return "%s, not synced" % (self.provider.name if self.provider is not None else "One device")
 
 
 @receiver(post_delete, sender=WebAuthnCredential)

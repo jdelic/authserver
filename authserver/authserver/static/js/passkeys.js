@@ -114,7 +114,7 @@
             return await navigator.credentials.create({ publicKey: parseCreationOptions(options) });
         } catch (error) {
             if (error.name === "InvalidStateError") {
-                throw new PasskeyError("This device or password manager already has a passkey for this login.");
+                throw new PasskeyError("This device or password manager already has a passkey for this login. Delete it here first if you want a new one.");
             }
             throw error;
         }
@@ -124,30 +124,20 @@
         const { optionsUrl, verifyUrl, csrfToken } = dialog.dataset;
         const form = dialog.querySelector("form");
         const submitButton = form.querySelector("button[type=submit]");
-        let replaces = null;
 
-        const open = (replacedId, name) => {
-            replaces = replacedId;
+        document.querySelector("[data-passkey-add]").addEventListener("click", () => {
             form.reset();
-            form.elements.namedItem("name").value = name;
             dialog.querySelector("[data-passkey-error]").classList.add("hidden");
-            dialog.querySelector("[data-passkey-dialog-title]").textContent = replaces ? "Replace passkey" : "Add passkey";
-            dialog.querySelector("[data-passkey-replace-note]").classList.toggle("hidden", !replaces);
             dialog.showModal();
             form.elements.namedItem("password").focus();
-        };
-
-        document.querySelector("[data-passkey-add]").addEventListener("click", () => open(null, ""));
-        for (const button of document.querySelectorAll("[data-passkey-replace]")) {
-            button.addEventListener("click", () => open(Number(button.dataset.passkeyReplace), button.dataset.passkeyName));
-        }
+        });
         dialog.querySelector("[data-passkey-cancel]").addEventListener("click", () => dialog.close());
 
         form.addEventListener("submit", (event) => {
             event.preventDefault();
             run(dialog, submitButton, async () => {
                 const password = form.elements.namedItem("password").value;
-                const options = await post(optionsUrl, csrfToken, { password, replaces });
+                const options = await post(optionsUrl, csrfToken, { password });
                 const credential = await createCredential(options);
                 return post(verifyUrl, csrfToken, {
                     credential: credentialToJSON(credential),
@@ -176,8 +166,6 @@
         }
     } else if (dialog) {
         document.querySelector("[data-passkey-unsupported]").classList.remove("hidden");
-        for (const button of document.querySelectorAll("[data-passkey-add], [data-passkey-replace]")) {
-            button.disabled = true;
-        }
+        document.querySelector("[data-passkey-add]").disabled = true;
     }
 })();

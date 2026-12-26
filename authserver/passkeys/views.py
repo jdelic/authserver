@@ -111,10 +111,8 @@ class PasskeyRegistrationView(SelfServiceAccessMixin, PasskeyProtocolView):
     subuser_allowed = True
     ratelimit_key = "user"
 
-    def get_kept_passkeys(self, user: MNUser, rp: RelyingParty,
-                          replaced: Optional[WebAuthnCredential]) -> QuerySet[WebAuthnCredential]:
-        passkeys = WebAuthnCredential.objects.filter(user=user, rp_id=rp.rp_id)
-        return passkeys.exclude(pk=replaced.pk) if replaced is not None else passkeys
+    def get_passkeys(self, user: MNUser, rp: RelyingParty) -> QuerySet[WebAuthnCredential]:
+        return WebAuthnCredential.objects.filter(user=user, rp_id=rp.rp_id)
 
     def check_limit(self, user: MNUser, rp: RelyingParty, count: int) -> None:
         limit = user.max_passkeys_per_domain
@@ -146,13 +144,8 @@ class PasskeyRegistrationOptionsView(PasskeyRegistrationView):
         user = cast(MNUser, request.user)
         self.check_password(request, body.get("password"))
 
-        replaced = None
-        if body.get("replaces") is not None:
-            if not isinstance(body["replaces"], int):
-                raise PasskeyError("Invalid request.")
-            replaced = get_object_or_404(WebAuthnCredential, pk=body["replaces"], user=user, rp_id=rp.rp_id)
-        kept = list(self.get_kept_passkeys(user, rp, replaced))
-        self.check_limit(user, rp, len(kept))
+        passkeys = list(self.get_passkeys(user, rp))
+        self.check_limit(user, rp, len(passkeys))
 
         # only saved once a passkey was registered
         user_handle = bytes(user.webauthn_user_handle or secrets.token_bytes(32))
@@ -169,13 +162,13 @@ class PasskeyRegistrationOptionsView(PasskeyRegistrationView):
                 user_verification=UserVerificationRequirement.REQUIRED,
             ),
             # The authenticator would overwrite an existing passkey for the same account, so it must refuse to register
-            # a second one, unless that's what the user wants.
+            # a second one.
             exclude_credentials=[
                 PublicKeyCredentialDescriptor(
                     id=bytes(passkey.credential_id),
                     transports=[AuthenticatorTransport(transport) for transport in passkey.transports],
                 )
-                for passkey in kept
+                for passkey in passkeys
             ],
             supported_pub_key_algs=algorithms.get_enabled_cose_ids(),
             timeout=STATE_MAX_AGE_SECONDS * 1000,
@@ -184,7 +177,6 @@ class PasskeyRegistrationOptionsView(PasskeyRegistrationView):
             request, REGISTRATION_STATE_KEY, rp, options.challenge,
             user_handle=bytes_to_base64url(user_handle),
             user_name=user_name,
-            replaces=replaced.pk if replaced is not None else None,
         )
         return options_to_json_dict(options)
 
@@ -215,14 +207,7 @@ class PasskeyRegistrationVerifyView(PasskeyRegistrationView):
             with transaction.atomic():
                 # the lock makes parallel registrations wait, so they can't exceed the limit
                 user = MNUser.objects.select_for_update().get(pk=request.user.pk)
-                replaced = None
-                if state["replaces"] is not None:
-                    replaced = WebAuthnCredential.objects.select_for_update().filter(
-                        pk=state["replaces"], user=user, rp_id=rp.rp_id).first()
-                    if replaced is None:
-                        raise PasskeyError("The passkey you wanted to replace was deleted. Please try again.",
-                                           status=409)
-                self.check_limit(user, rp, self.get_kept_passkeys(user, rp, replaced).count())
+                self.check_limit(user, rp, self.get_passkeys(user, rp).count())
 
                 if user.webauthn_user_handle is None:
                     user.webauthn_user_handle = user_handle
@@ -230,9 +215,6 @@ class PasskeyRegistrationVerifyView(PasskeyRegistrationView):
                 elif bytes(user.webauthn_user_handle) != user_handle:
                     raise PasskeyError("Another passkey was registered at the same time. Please try again.", status=409)
 
-                if replaced is not None:
-                    name = name or replaced.name
-                    replaced.delete()
                 passkey = WebAuthnCredential.objects.create(
                     user=user,
                     rp_id=rp.rp_id,
@@ -251,15 +233,8 @@ class PasskeyRegistrationVerifyView(PasskeyRegistrationView):
             _log.warning("Could not save a passkey of %s: %s", request.user, e)
             raise PasskeyError("This passkey is already registered.") from e
 
-        _log.info("User %s registered passkey %s (%s, %s)%s", user.identifier, passkey.pk, rp.rp_id, algorithm.name,
-                  " as a replacement" if replaced is not None else "")
-        if replaced is None:
-            messages.success(request, f"Added passkey {passkey.name}.")
-        elif algorithm.legacy:
-            messages.success(request, f"Replaced passkey {passkey.name}. Your passkey provider still uses an older "
-                                      f"signature type ({algorithm.name}).")
-        else:
-            messages.success(request, f"Replaced passkey {passkey.name}.")
+        _log.info("User %s registered passkey %s (%s, %s)", user.identifier, passkey.pk, rp.rp_id, algorithm.name)
+        messages.success(request, f"Added passkey {passkey.name}.")
         return {"redirect": get_dashboard_url(DASHBOARD_TAB_PASSKEYS)}
 
 

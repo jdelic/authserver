@@ -409,8 +409,7 @@
                                                         {% for passkey in passkeys %}
                                                             <div class="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 lg:flex-row lg:items-start lg:justify-between">
                                                                 <div class="min-w-0">
-                                                                    {% include "selfservice/passkey_details.html" %}
-                                                                    <p class="mt-1 text-xs text-slate-500">For {{ passkey.rp_id }}</p>
+                                                                    {% include "selfservice/passkey_details.html" with show_domain=True %}
                                                                 </div>
                                                                 <form method="post" action="{% url 'passkey-subuser-delete' subuser.pk passkey.pk %}" data-confirm="Delete passkey {{ passkey.name }} of {{ subuser.identifier }}?">
                                                                     {% csrf_token %}

@@ -25,7 +25,7 @@ class PasskeyAlgorithm:
     name: str
     cose: COSEAlgorithmIdentifier
     label: str
-    # legacy algorithms still work, but users are offered to replace passkeys that use them
+    # legacy algorithms still work; "passkeys algorithms" counts the users who depend on them
     legacy: bool
     matches_key: Callable[[Any], bool]
 

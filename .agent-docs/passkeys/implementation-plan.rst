@@ -908,5 +908,10 @@ Differences in the implementation
 * **Overlapping requests (§6.2, §7):** a challenge is removed from the session row
   under a lock, so only one request can use it. A login is rejected if the
   passkey's counter changed while it was being verified.
-* **Replacing (§7.2):** if the old passkey was deleted before the new one was
-  registered, the request fails with 409 instead of adding a passkey.
+* **Replacing (§3.5, §7.2, §8.2):** there is no "Replace" action. It did the same
+  as deleting a passkey and adding a new one, and was hard to explain.
+* **Passkey list (§8.2, §8.4):** instead of a friendly algorithm label, the
+  dashboard shows the algorithm's name, where the passkey is stored and whether
+  it's hardware-backed, as far as the browser and the authenticator report it.
+  ``passkeys/aaguids.py`` (planned for phase 2) names the providers there. It
+  isn't used for default names and has no security key models.

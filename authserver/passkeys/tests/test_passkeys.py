@@ -2,6 +2,7 @@ import json
 from io import StringIO
 from typing import Any, Dict, List, Optional, cast
 from unittest.mock import patch
+from uuid import UUID
 
 from django.contrib.auth import SESSION_KEY
 from django.core.cache import cache
@@ -50,13 +51,13 @@ class PasskeyTestCase(NamespaceFixtureMixin, TestCase):
     def logout(self) -> None:
         self.client.logout()
 
-    def registration_options(self, password: str = "secret", replaces: Optional[int] = None, host: str = HOST) -> Any:
-        return self.post("passkey-register-options", {"password": password, "replaces": replaces}, host=host)
+    def registration_options(self, password: str = "secret", host: str = HOST) -> Any:
+        return self.post("passkey-register-options", {"password": password}, host=host)
 
     def register(self, authenticator: Optional[SoftAuthenticator] = None, password: str = "secret", name: str = "",
-                 replaces: Optional[int] = None, host: str = HOST) -> WebAuthnCredential:
+                 host: str = HOST) -> WebAuthnCredential:
         authenticator = authenticator or SoftAuthenticator(f"https://{host}")
-        options = self.registration_options(password, replaces, host)
+        options = self.registration_options(password, host)
         self.assertEqual(200, options.status_code, options.content)
         response = self.post("passkey-register-verify",
                              {"credential": authenticator.register(options.json()), "name": name}, host=host)
@@ -558,49 +559,6 @@ class AlgorithmSettingTests(SimpleTestCase):
                 self.assertRaises(ImproperlyConfigured, algorithms.check_settings)
 
 
-class ReplaceTests(PasskeyTestCase):
-    def test_replaces_at_the_limit_and_keeps_the_name(self) -> None:
-        MNUser.objects.update(max_passkeys_per_domain=1)
-        self.password_login()
-        old = self.register(name="Phone")
-        options = self.registration_options(replaces=old.pk).json()
-        # the same passkey store has to be able to overwrite it
-        self.assertEqual([], options["excludeCredentials"])
-
-        # nothing is deleted until the new passkey works
-        bad = SoftAuthenticator("https://webmail.example.com").register(options)
-        self.assertEqual(400, self.post("passkey-register-verify", {"credential": bad}).status_code)
-        self.assertTrue(WebAuthnCredential.objects.filter(pk=old.pk).exists())
-
-        new = self.register(SoftAuthenticator(f"https://{HOST}", algorithm="ML-DSA-44"), replaces=old.pk)
-        self.assertEqual("Phone", new.name)
-        self.assertEqual([new], list(WebAuthnCredential.objects.all()))
-        self.assertNotContains(self.get_dashboard(), "older signature type")
-
-        self.assertEqual("Laptop", self.register(name="Laptop", replaces=new.pk).name)
-        self.assertContains(self.get_dashboard(), "still uses an older signature type (ES256)")
-
-    def test_does_not_add_a_passkey_if_the_old_one_was_deleted(self) -> None:
-        self.password_login()
-        old = self.register()
-        options = self.registration_options(replaces=old.pk).json()
-        old.delete()
-        credential = SoftAuthenticator(f"https://{HOST}").register(options)
-        self.assertEqual(409, self.post("passkey-register-verify", {"credential": credential}).status_code)
-        self.assertFalse(WebAuthnCredential.objects.exists())
-
-    def test_only_own_passkeys_for_this_domain(self) -> None:
-        Domain.objects.create(name="example.org", passkeys_enabled=True)
-        self.password_login("bob@example.com")
-        bobs = self.register()
-        self.password_login(host="example.org")
-        elsewhere = self.register(host="example.org")
-        self.password_login()
-        for passkey in [bobs, elsewhere]:
-            self.assertEqual(404, self.registration_options(replaces=passkey.pk).status_code)
-        self.assertEqual(400, self.registration_options(replaces=cast(int, "x")).status_code)
-
-
 class ManagementTests(PasskeyTestCase):
     def manage(self, name: str, *args: Any, data: Optional[Dict[str, str]] = None) -> Any:
         return self.client.post(reverse(name, args=args), data or {}, secure=True, headers={"host": HOST})
@@ -634,7 +592,6 @@ class ManagementTests(PasskeyTestCase):
         response = self.get_dashboard(host="example.org")
         self.assertEqual(["example.org", "a.example.org"], [d["rp_id"] for d in response.context["passkey_domains"]])
         self.assertContains(response, "data-passkey-row", count=2)
-        self.assertContains(response, "data-passkey-replace=", count=1)
         self.assertContains(response, "isn't synced to other devices")
 
         # without passkeys for this host, existing ones can still be managed, but not added
@@ -663,13 +620,35 @@ class ManagementTests(PasskeyTestCase):
         self.password_login()
         passkey = self.register(SoftAuthenticator(f"https://{HOST}", synced=True))
         response = self.get_dashboard()
-        self.assertContains(response, "Synced passkey")
+        self.assertContains(response, "Password manager, synced")
         self.assertNotContains(response, "isn't synced to other devices")
 
         WebAuthnCredential.objects.filter(pk=passkey.pk).update(backup_state=False)
         response = self.get_dashboard()
-        self.assertContains(response, "Can be synced, but isn't yet")
+        self.assertContains(response, "Password manager, not synced yet")
         self.assertContains(response, "isn't synced to other devices")
+
+    def test_shows_where_a_passkey_is_stored(self) -> None:
+        bitwarden, windows_hello, windows_hello_software, unknown = [
+            "d548826e-79b4-db40-a3d8-11116f7e8349", "08987058-cadc-4b81-b6e1-30de50dcbe96",
+            "6028b017-b1d4-4c02-b4b3-afcdafc96bb2", "00000000-0000-0000-0000-000000000000",
+        ]
+        for aaguid, synced, transports, stored_in, is_hardware_backed in [
+            (bitwarden, True, ["internal"], "Bitwarden, synced", False),
+            (bitwarden, False, ["usb"], "Bitwarden, not synced", False),
+            (windows_hello, False, ["internal"], "Windows Hello, not synced", True),
+            (windows_hello_software, False, ["internal"], "Windows Hello, not synced", False),
+            (unknown, True, ["usb"], "Password manager, synced", False),
+            (unknown, False, ["usb", "nfc"], "Security key", True),
+            (unknown, False, ["usb", "internal"], "One device, not synced", None),
+            (unknown, False, [], "One device, not synced", None),
+            (None, False, ["internal"], "One device, not synced", None),
+        ]:
+            with self.subTest(aaguid=aaguid, synced=synced, transports=transports):
+                passkey = WebAuthnCredential(aaguid=UUID(aaguid) if aaguid else None, backup_eligible=synced,
+                                             backup_state=synced, transports=transports)
+                self.assertEqual(stored_in, passkey.stored_in)
+                self.assertIs(is_hardware_backed, passkey.is_hardware_backed)
 
     def test_deleting_a_subusers_passkey_needs_confirmation_without_the_tab(self) -> None:
         self.make_subuser(self.owner_alias, "shop")
