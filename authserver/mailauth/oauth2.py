@@ -10,7 +10,7 @@ from oauth2_provider.settings import oauth2_settings
 from typing import Any, Dict, List, Union
 
 from mailauth.models import MNApplication, MNUser
-from mailauth.permissions import find_missing_permissions
+from mailauth.permissions import find_missing_permissions, format_permissions
 from mailauth.utils import AuthenticatedHttpRequest
 
 
@@ -50,9 +50,12 @@ class ClientPermissionValidator(OAuth2Validator):
                       *args: Any, **kwargs: Any) -> bool:
         if not super().validate_user(username, password, client, request, *args, **kwargs):
             return False
-        if find_missing_permissions(client, request.user):
-            _log.warning("Rejecting password grant for client %s (%s): missing permissions for user %s",
-                         client.name, client.client_id, request.user.identifier)
+        missing_permissions = find_missing_permissions(client, request.user)
+        if missing_permissions:
+            _log.info(
+                "Rejecting password grant for client %s (%s): missing permissions for user %s: %s",
+                client.name, client.client_id, request.user.identifier, format_permissions(missing_permissions),
+            )
             return False
         return True
 
@@ -70,10 +73,9 @@ class ClientPermissionValidator(OAuth2Validator):
             # changed
             missing_permissions = find_missing_permissions(client, request.user)
             if missing_permissions:
-                _log.warning(
+                _log.info(
                     "Rejecting refresh token for client %s (%s): missing permissions for user %s: %s",
-                    client.name, client.client_id, request.user.identifier,
-                    ",".join(sorted([p.permission_name for p in missing_permissions if p.permission_name])),
+                    client.name, client.client_id, request.user.identifier, format_permissions(missing_permissions),
                 )
                 return False
             return True

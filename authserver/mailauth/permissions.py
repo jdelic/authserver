@@ -1,5 +1,5 @@
 import logging
-from typing import Set
+from typing import Iterable, Set
 
 from mailauth.models import MNApplication, MNUser, MNApplicationPermission
 
@@ -26,3 +26,7 @@ def find_missing_permissions(app: MNApplication, user: MNUser) -> Set[MNApplicat
 
     missing_permissions = reqs - user_permissions.intersection(reqs)
     return missing_permissions
+
+
+def format_permissions(permissions: Iterable[MNApplicationPermission]) -> str:
+    return ", ".join(sorted(perm.permission_name for perm in permissions))

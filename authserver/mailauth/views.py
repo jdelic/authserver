@@ -3,7 +3,7 @@ import ipaddress
 import json
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, NamedTuple, Optional, cast
+from typing import Any, Dict, List, NamedTuple, Optional, Set, cast
 from urllib.parse import parse_qs, urlparse, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -33,8 +33,8 @@ from oauthlib.openid.connect.core.exceptions import ConsentRequired
 
 from dockerauth.jwtutils import JWTViewHelperMixin
 from mailauth.models import MNApplication, UnresolvableUserException, Domain
-from mailauth.models import EmailAgentAuthToken, MNUser
-from mailauth.permissions import find_missing_permissions
+from mailauth.models import EmailAgentAuthToken, MNApplicationPermission, MNUser
+from mailauth.permissions import find_missing_permissions, format_permissions
 from mailauth.utils import AuthenticatedHttpRequest, import_rsa_key
 
 _log = logging.getLogger(__name__)
@@ -81,7 +81,9 @@ class AppHandoffResponse(HttpResponse):
 
 
 class MissingPermissions(Exception):
-    pass
+    def __init__(self, missing_permissions: Set[MNApplicationPermission]) -> None:
+        super().__init__(format_permissions(missing_permissions))
+        self.missing_permissions = missing_permissions
 
 
 class ScopeValidationAuthView(AuthorizationView):
@@ -112,12 +114,25 @@ class ScopeValidationAuthView(AuthorizationView):
 
     def create_authorization_response(self, request: HttpRequest, scopes: str, credentials: Dict[str, Any],
                                       allow: bool) -> Any:
-        # every code is created here, including those for requests that skip the consent page
+        """
+        Overrides ``OAuthLibMixin.create_authorization_response()``. The base class calls it from ``get()`` when
+        it skips the consent page, and from ``form_valid()`` when the user submits it, so every code is created here.
+        :param allow: ``True`` if the user authorized the application or the consent page was skipped, ``False`` if
+            they declined or ``form_valid()`` rejected them. ``True`` doesn't mean that they have the required
+            permissions. The base class passes it as a keyword argument, so it can't be renamed.
+        """
         if allow:
             app = get_application_model().objects.get(client_id=credentials["client_id"])
-            if find_missing_permissions(app, cast(MNUser, request.user)):
-                raise MissingPermissions()
+            missing_permissions = find_missing_permissions(app, cast(MNUser, request.user))
+            if missing_permissions:
+                raise MissingPermissions(missing_permissions)
         return super().create_authorization_response(request, scopes, credentials, allow)
+
+    def _log_rejection(self, app: MNApplication, missing_permissions: Set[MNApplicationPermission]) -> None:
+        _log.info(
+            "Rejecting authorization for client %s (%s): missing permissions for user %s: %s",
+            app.name, app.client_id, self.request.user.identifier, format_permissions(missing_permissions),
+        )
 
     def form_valid(self, form: AllowForm) -> HttpResponse:
         """
@@ -127,6 +142,7 @@ class ScopeValidationAuthView(AuthorizationView):
         app = get_application_model().objects.get(client_id=form.cleaned_data.get('client_id'))
         missing_permissions = find_missing_permissions(app, self.request.user)
         if missing_permissions:
+            self._log_rejection(app, missing_permissions)
             form.cleaned_data['allow'] = False
 
         return super().form_valid(form)
@@ -140,10 +156,11 @@ class ScopeValidationAuthView(AuthorizationView):
         _log.debug("ScopeValidationAuthView.get()")
         # super.get will initialize self.oauth2_data and now we can do additional validation
         resp = None  # type: Optional[HttpResponse]
+        missing_permissions = None  # type: Optional[Set[MNApplicationPermission]]
         try:
             resp = super().get(request, *args, **kwargs)
-        except MissingPermissions:
-            pass  # handled below
+        except MissingPermissions as e:
+            missing_permissions = e.missing_permissions
 
         # An AppHandoffResponse is a redirect to the client rendered as a page, so it has the
         # same semantics as the 302 the base class would otherwise return.
@@ -152,11 +169,11 @@ class ScopeValidationAuthView(AuthorizationView):
 
         app = self.oauth2_data['application']  # type: MNApplication
 
-        missing_permissions = find_missing_permissions(app, request.user)
+        if missing_permissions is None:
+            missing_permissions = find_missing_permissions(app, request.user)
 
-        _log.debug("missing_permissions: %s (%s)" %
-                   (",".join([m.permission_name for m in missing_permissions if m.permission_name is not None]),
-                    bool(missing_permissions)))
+        if missing_permissions:
+            self._log_rejection(app, missing_permissions)
 
         if "none" in request.GET.get("prompt", "").split():
             # the client doesn't want the user to see a page (OpenID Connect Core 1.0 section 3.1.2.1)
