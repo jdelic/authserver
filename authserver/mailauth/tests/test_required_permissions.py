@@ -94,7 +94,7 @@ class RequiredPermissionTests(TestCase):
                 "password": "secret", "scope": "profile",
             }, secure=True)
 
-        with self.assertLogs("mailauth.oauth2", "INFO") as logs:
+        with self.assertLogs("mailauth.permissions", "INFO") as logs:
             response = get_token()
         self.assertEqual(["INFO"], [record.levelname for record in logs.records])
         self.assertIn("missing permissions for user jonas: client", logs.output[0])

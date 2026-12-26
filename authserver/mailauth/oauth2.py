@@ -10,7 +10,7 @@ from oauth2_provider.settings import oauth2_settings
 from typing import Any, Dict, List, Union
 
 from mailauth.models import MNApplication, MNUser
-from mailauth.permissions import find_missing_permissions, format_permissions
+from mailauth.permissions import find_missing_permissions, log_rejection
 from mailauth.utils import AuthenticatedHttpRequest
 
 
@@ -52,10 +52,7 @@ class ClientPermissionValidator(OAuth2Validator):
             return False
         missing_permissions = find_missing_permissions(client, request.user)
         if missing_permissions:
-            _log.info(
-                "Rejecting password grant for client %s (%s): missing permissions for user %s: %s",
-                client.name, client.client_id, request.user.identifier, format_permissions(missing_permissions),
-            )
+            log_rejection("password grant", client, request.user, missing_permissions)
             return False
         return True
 
@@ -73,10 +70,7 @@ class ClientPermissionValidator(OAuth2Validator):
             # changed
             missing_permissions = find_missing_permissions(client, request.user)
             if missing_permissions:
-                _log.info(
-                    "Rejecting refresh token for client %s (%s): missing permissions for user %s: %s",
-                    client.name, client.client_id, request.user.identifier, format_permissions(missing_permissions),
-                )
+                log_rejection("refresh token", client, request.user, missing_permissions)
                 return False
             return True
         else:

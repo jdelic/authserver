@@ -30,3 +30,11 @@ def find_missing_permissions(app: MNApplication, user: MNUser) -> Set[MNApplicat
 
 def format_permissions(permissions: Iterable[MNApplicationPermission]) -> str:
     return ", ".join(sorted(perm.permission_name for perm in permissions))
+
+
+def log_rejection(rejected: str, app: MNApplication, user: MNUser,
+                  missing_permissions: Iterable[MNApplicationPermission]) -> None:
+    _log.info(
+        "Rejecting %s for client %s (%s): missing permissions for user %s: %s",
+        rejected, app.name, app.client_id, user.identifier, format_permissions(missing_permissions),
+    )

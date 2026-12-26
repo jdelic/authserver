@@ -34,7 +34,7 @@ from oauthlib.openid.connect.core.exceptions import ConsentRequired
 from dockerauth.jwtutils import JWTViewHelperMixin
 from mailauth.models import MNApplication, UnresolvableUserException, Domain
 from mailauth.models import EmailAgentAuthToken, MNApplicationPermission, MNUser
-from mailauth.permissions import find_missing_permissions, format_permissions
+from mailauth.permissions import find_missing_permissions, format_permissions, log_rejection
 from mailauth.utils import AuthenticatedHttpRequest, import_rsa_key
 
 _log = logging.getLogger(__name__)
@@ -128,12 +128,6 @@ class ScopeValidationAuthView(AuthorizationView):
                 raise MissingPermissions(missing_permissions)
         return super().create_authorization_response(request, scopes, credentials, allow)
 
-    def _log_rejection(self, app: MNApplication, missing_permissions: Set[MNApplicationPermission]) -> None:
-        _log.info(
-            "Rejecting authorization for client %s (%s): missing permissions for user %s: %s",
-            app.name, app.client_id, self.request.user.identifier, format_permissions(missing_permissions),
-        )
-
     def form_valid(self, form: AllowForm) -> HttpResponse:
         """
         use the base class' form logic, but always behave like users didn't authorize the app
@@ -142,7 +136,7 @@ class ScopeValidationAuthView(AuthorizationView):
         app = get_application_model().objects.get(client_id=form.cleaned_data.get('client_id'))
         missing_permissions = find_missing_permissions(app, self.request.user)
         if missing_permissions:
-            self._log_rejection(app, missing_permissions)
+            log_rejection("authorization", app, self.request.user, missing_permissions)
             form.cleaned_data['allow'] = False
 
         return super().form_valid(form)
@@ -173,7 +167,7 @@ class ScopeValidationAuthView(AuthorizationView):
             missing_permissions = find_missing_permissions(app, request.user)
 
         if missing_permissions:
-            self._log_rejection(app, missing_permissions)
+            log_rejection("authorization", app, self.request.user, missing_permissions)
 
         if "none" in request.GET.get("prompt", "").split():
             # the client doesn't want the user to see a page (OpenID Connect Core 1.0 section 3.1.2.1)
