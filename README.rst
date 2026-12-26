@@ -56,6 +56,10 @@ from this repository:
     $ virtualenv -p python3 .env
     $ .env/bin/pip install authserver/
 
+Run ``django-admin collectstatic`` after every install or update and then restart
+authserver. Without it, pages fail with an error 500. The Debian package already
+includes the collected files. See below for how to run ``django-admin``.
+
 
 Or for Debian 13.0 Trixie:
 
