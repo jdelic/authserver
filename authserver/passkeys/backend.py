@@ -77,7 +77,7 @@ class PasskeyBackend(MNUserAuthenticationBackend):
             return None
 
         _log.info("User %s logged in with passkey %s", user.identifier, passkey.pk)
-        user.passkey_login_name = passkey.user_name  # type: ignore[attr-defined]
+        user.passkey_login_name = passkey.user_name
         return user
 
     def get_user(self, user_id: str) -> Optional[MNUser]:

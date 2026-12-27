@@ -31,10 +31,10 @@ class DomainAdminTests(TestCase):
         self.assertTrue(domain.jwtkey.startswith("-----BEGIN RSA PRIVATE KEY"))
         self.assertEqual(
             reverse("admin:mailauth_domain_change", args=[domain.pk]),
-            urlsplit(response.url).path,
+            urlsplit(response.headers["Location"]).path,
         )
-        self.assertEqual({"1"}, set(parse_qs(urlsplit(response.url).query)["_popup"]))
-        self.assertEqual({"id"}, set(parse_qs(urlsplit(response.url).query)["_to_field"]))
+        self.assertEqual({"1"}, set(parse_qs(urlsplit(response.headers["Location"]).query)["_popup"]))
+        self.assertEqual({"id"}, set(parse_qs(urlsplit(response.headers["Location"]).query)["_to_field"]))
 
     def test_generate_jwt_key_from_change_popup_preserves_popup_query(self) -> None:
         domain = models.Domain.objects.create(name="example.com")
@@ -55,7 +55,7 @@ class DomainAdminTests(TestCase):
         self.assertTrue(domain.jwtkey.startswith("-----BEGIN RSA PRIVATE KEY"))
         self.assertEqual(
             reverse("admin:mailauth_domain_change", args=[domain.pk]),
-            urlsplit(response.url).path,
+            urlsplit(response.headers["Location"]).path,
         )
-        self.assertEqual({"1"}, set(parse_qs(urlsplit(response.url).query)["_popup"]))
-        self.assertEqual({"id"}, set(parse_qs(urlsplit(response.url).query)["_to_field"]))
+        self.assertEqual({"1"}, set(parse_qs(urlsplit(response.headers["Location"]).query)["_popup"]))
+        self.assertEqual({"id"}, set(parse_qs(urlsplit(response.headers["Location"]).query)["_to_field"]))

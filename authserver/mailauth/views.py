@@ -229,7 +229,7 @@ class FakeUserInfoView(ProtectedResourceView):
 _AuthRequest = NamedTuple(
     "_AuthRequest", [
         ("username", str),
-        ("password", str),
+        ("password", Optional[str]),
         ("scopes", List[str]),
     ]
 )

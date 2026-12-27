@@ -1,7 +1,7 @@
 
 from django.db import migrations
 from django.db.migrations import RunPython
-from typing import TYPE_CHECKING, Union, Optional, cast, Iterable
+from typing import TYPE_CHECKING, Union, Optional, cast, Iterable, Type
 
 
 if TYPE_CHECKING:
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 def find_parent_domain(apps: 'Apps', fqdn: str,
                        require_jwt_subdomains_set: bool = True) -> Union['mailauth_models.Domain', None]:
     # import mailauth.models.Domain here so importing this module does not depend on Django to be initialized
-    Domain = cast('mailauth_models.Domain', apps.get_model('mailauth', 'Domain'))  # type: mailauth_models.Domain
+    Domain = cast('Type[mailauth_models.Domain]', apps.get_model('mailauth', 'Domain'))
     req_domain = None  # type: Optional[mailauth_models.Domain]
 
     # results in ['sub.example.com', 'example.com', 'com']
@@ -55,9 +55,9 @@ if TYPE_CHECKING:
 
 
 def find_registry_defaults(apps: 'Apps', schema_editor: 'BaseDatabaseSchemaEditor') -> None:
-    _DockerRegistry = cast('_LegacyDockerRegistry',
+    _DockerRegistry = cast('Type[_LegacyDockerRegistry]',
                            apps.get_model("dockerauth", "DockerRegistry"))
-    Domain = cast('mailauth_models.Domain', apps.get_model('mailauth', 'Domain'))  # type: mailauth_models.Domain
+    Domain = cast('Type[mailauth_models.Domain]', apps.get_model('mailauth', 'Domain'))
 
     for registry in cast('Iterable[_LegacyDockerRegistry]', _DockerRegistry.objects.all()):
         connect_to = find_parent_domain(apps, registry.client_id)
@@ -68,7 +68,7 @@ def find_registry_defaults(apps: 'Apps', schema_editor: 'BaseDatabaseSchemaEdito
             )
         else:
             if connect_to.jwtkey is None or connect_to.jwtkey == "":
-                connect_to.jwtkey = registry.sign_key  # type: ignore
+                connect_to.jwtkey = registry.sign_key
                 connect_to.save()
         registry.domain = connect_to
         registry.save()

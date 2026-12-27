@@ -51,7 +51,7 @@ class SPAPIServiceUserTests(TestCase):
             name="IMAP Access",
             permission_name="mail.imap",
         )
-        self.user.app_permissions.add(permission)  # type: ignore
+        self.user.app_permissions.add(permission)
         call_command("spapi", "install")
 
         with connection.cursor() as cursor:
@@ -72,8 +72,8 @@ class SPAPIServiceUserTests(TestCase):
             permission_name="mail.smtp",
         )
         group = models.MNGroup.objects.create(name="Mail Services")
-        group.group_permissions.add(permission)  # type: ignore
-        self.user.app_groups.add(group)  # type: ignore
+        group.group_permissions.add(permission)
+        self.user.app_groups.add(group)
         call_command("spapi", "install")
 
         with connection.cursor() as cursor:
@@ -122,7 +122,7 @@ class SPAPIServiceUserTests(TestCase):
     def test_get_credentials_returns_users_without_delivery_mailbox(self) -> None:
         # whether a row without a mailbox is usable is up to the caller
         permission = models.MNApplicationPermission.objects.create(name="IMAP Access", permission_name="mail.imap")
-        self.user.app_permissions.add(permission)  # type: ignore
+        self.user.app_permissions.add(permission)
         self.user.delivery_mailbox = None
         self.user.save()
         call_command("spapi", "install")
@@ -154,9 +154,9 @@ class SPAPIIgnoresCaseTests(TestCase):
         user = models.MNUser.objects.create_user(identifier=identifier, fullname=identifier, password="secret")
         user.delivery_mailbox = models.EmailAlias.objects.create(mailprefix=mailprefix, domain=self.domain, user=user)
         user.save()
-        user.app_permissions.add(self.permission)  # type: ignore
+        user.app_permissions.add(self.permission)
 
-    def query(self, sql: str, *params: object) -> List[Tuple[Any, ...]]:
+    def query(self, sql: str, *params: Any) -> List[Tuple[Any, ...]]:
         with connection.cursor() as cursor:
             cursor.execute(sql, params)
             return cursor.fetchall()

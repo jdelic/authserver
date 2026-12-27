@@ -10,6 +10,7 @@ from django.contrib.postgres.fields.array import ArrayField
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from typing import Any, Dict, Optional, Set, Iterable, List, cast, Union
+from uuid import UUID
 
 from django.db.models import Manager, Q
 from django.db.models.functions import Upper
@@ -31,7 +32,7 @@ from jwcrypto import jwk
 #
 
 
-class PretendHasherPasswordField(models.CharField):
+class PretendHasherPasswordField(models.CharField[str, str]):
     """
     This just makes sure that no mention of sha256_passlib makes it into the database, even when
     Django sidesteps the Model instance which has a property below and instantiates the Field class
@@ -55,7 +56,7 @@ class PretendHasherPasswordField(models.CharField):
             return "%s%s" % (UnixCryptCompatibleSHA256Hasher.algorithm, value)
 
 
-class DomainManager(Manager):
+class DomainManager(Manager['Domain']):
     def find_parent_domain(self, fqdn: str, require_jwt_subdomains_set: bool = True,
                            require_jwt_key: bool = False) -> 'Domain':
         req_domain = None  # type: Optional[Domain]
@@ -101,10 +102,10 @@ class DomainManager(Manager):
         domain = max(candidates, key=lambda d: len(d.name), default=None)
         if domain is None:
             raise Domain.DoesNotExist()
-        return cast(Domain, domain)
+        return domain
 
 
-class Domain(models.Model):
+class Domain(models.Model):  # type: ignore[django-manager-missing]
     name = models.CharField(max_length=255, unique=True)
     dkimselector = models.CharField(verbose_name="DKIM DNS selector", max_length=255, null=False,
                                                       blank=True, default="default")
@@ -494,7 +495,9 @@ class PasswordMaskMixin:
             return super().__getattribute__(item)
 
 
-class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.PermissionsMixin):
+# mypy skips oauth2_provider, so it doesn't know the managers of MNApplication
+class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin,  # type: ignore[django-manager-missing]
+             auth_models.PermissionsMixin):
     class Meta:
         verbose_name_plural = "User accounts"
 
@@ -716,11 +719,11 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.Permissi
         return set(self.get_all_app_permission_strings()).issuperset(set(perms))
 
     @property
-    def id(self):
+    def id(self) -> UUID:
         return self.uuid
 
     @property
-    def is_anonymous(self):
+    def is_anonymous(self) -> bool:  # type: ignore[override]
         return self.uuid == "00000000-0000-0000-0000-000000000001"
 
     @staticmethod
@@ -916,6 +919,6 @@ class MNApplication(oauth2_models.AbstractApplication):
         return None
 
     @property
-    def algorithm(self):
+    def algorithm(self) -> str:
         # force RSA, we don't want to use HMACs
         return self.RS256_ALGORITHM

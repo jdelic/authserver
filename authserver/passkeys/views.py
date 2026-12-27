@@ -206,7 +206,7 @@ class PasskeyRegistrationVerifyView(PasskeyRegistrationView):
         try:
             with transaction.atomic():
                 # the lock makes parallel registrations wait, so they can't exceed the limit
-                user = MNUser.objects.select_for_update().get(pk=request.user.pk)
+                user = MNUser.objects.select_for_update().get(pk=cast(MNUser, request.user).uuid)
                 self.check_limit(user, rp, self.get_passkeys(user, rp).count())
 
                 if user.webauthn_user_handle is None:
@@ -269,7 +269,7 @@ class PasskeyLoginVerifyView(PasskeyProtocolView):
             raise PasskeyError("This passkey could not be used to sign in.", status=401)
 
         login(request, user)
-        mark_session_as_user_login(request, user.passkey_login_name)  # type: ignore[attr-defined]
+        mark_session_as_user_login(request, user.passkey_login_name)
         next_url = body.get("next")
         return {"redirect": get_login_redirect_url(request, next_url if isinstance(next_url, str) else "")}
 

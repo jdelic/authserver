@@ -1,4 +1,5 @@
 import json
+from http.cookies import SimpleCookie
 from io import StringIO
 from typing import Any, Dict, List, Optional, cast
 from unittest.mock import patch
@@ -232,8 +233,12 @@ class RegistrationTests(PasskeyTestCase):
             credential = authenticator.register(self.registration_options().json())
             self.assertEqual(400, self.post("passkey-register-verify", {"credential": credential}).status_code)
 
-        for credential in [None, "x", [], {"id": 1}, {"id": "a", "rawId": "a", "type": "public-key",
-                                                     "response": {"clientDataJSON": "a", "attestationObject": "a"}}]:
+        invalid = [
+            None, "x", [], {"id": 1},
+            {"id": "a", "rawId": "a", "type": "public-key",
+             "response": {"clientDataJSON": "a", "attestationObject": "a"}},
+        ]  # type: List[Any]
+        for credential in invalid:
             with self.subTest(credential=credential):
                 self.registration_options()
                 self.assertEqual(400, self.post("passkey-register-verify", {"credential": credential}).status_code)
@@ -374,7 +379,7 @@ class LoginTests(PasskeyTestCase):
     def test_overlapping_requests_cannot_share_a_challenge(self) -> None:
         credential = self.authenticator.authenticate(self.post("passkey-login-options", {}).json())
         other = Client()
-        other.cookies = self.client.cookies.copy()
+        other.cookies = cast(SimpleCookie, self.client.cookies.copy())
         pop_state = PasskeyLoginVerifyView.pop_state
         responses = []  # type: List[Any]
 

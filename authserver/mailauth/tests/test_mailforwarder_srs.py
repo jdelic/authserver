@@ -57,9 +57,12 @@ class ForwarderSRSTests(SimpleTestCase):
         )
         sent = []  # type: List[Tuple[str, Sequence[str], bytes]]
         server.add_received_header = lambda peer, helo_name, data: data  # type: ignore[assignment]
-        server.smtp.sendmail = lambda from_addr, to_addrs, msg, *args, **kwargs: sent.append(  # type: ignore[assignment]
-            (from_addr, to_addrs, msg)
-        ) or None
+
+        def sendmail(from_addr: str, to_addrs: Sequence[str], msg: bytes, *args: Any, **kwargs: Any) -> str:
+            sent.append((from_addr, to_addrs, msg))
+            return "250 Message relayed."
+
+        server.smtp.sendmail = sendmail  # type: ignore[method-assign]
         return server, sent
 
     def test_process_message_uses_list_mailfrom_when_set(self) -> None:

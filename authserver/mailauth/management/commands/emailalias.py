@@ -1,7 +1,7 @@
 import argparse
 import json
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, cast
 
 from django.contrib.admin.utils import NestedObjects
 from django.core.management.base import BaseCommand, CommandParser
@@ -332,15 +332,17 @@ class Command(BaseCommand):
         collector = NestedObjects(using=router.db_for_write(models.EmailAlias))
         collector.collect(aliases)
         # owner aliases are deleted by a signal handler, so the collector doesn't see them
-        for alias in list(collector.data.get(models.EmailAlias, [])):
+        for alias in cast(List[models.EmailAlias], list(collector.data.get(models.EmailAlias, []))):
             if alias.user_id is not None and namespaces.is_base_prefix(alias.mailprefix):
                 collector.collect(list(namespaces.owner_aliases(alias)))
 
         selected = {a.pk for a in aliases}
+        # the collector stores the objects of each model under the model's class
+        data = cast(Dict[Any, Iterable[Any]], collector.data)
         return (
-            sorted("login %s" % u.identifier for u in collector.data.get(models.MNUser, [])) +
-            sorted("service user %s" % s.username for s in collector.data.get(models.MNServiceUser, [])) +
-            sorted("alias %s" % a.address for a in collector.data.get(models.EmailAlias, []) if a.pk not in selected)
+            sorted("login %s" % u.identifier for u in data.get(models.MNUser, [])) +
+            sorted("service user %s" % s.username for s in data.get(models.MNServiceUser, [])) +
+            sorted("alias %s" % a.address for a in data.get(models.EmailAlias, []) if a.pk not in selected)
         )
 
     def _remove(self, **options: Any) -> None:
@@ -378,8 +380,8 @@ class Command(BaseCommand):
         if current:
             self.stderr.write("Also deleted: %s" % ", ".join(current))
 
-    def _blacklist(self, aliases: List[str], create_missing: bool = False, user: str = None,
-                   mailing_list: str = None, **kwargs: Any) -> None:
+    def _blacklist(self, aliases: List[str], create_missing: bool = False, user: Optional[str] = None,
+                   mailing_list: Optional[str] = None, **kwargs: Any) -> None:
         if create_missing and not user and not mailing_list:
             self.stderr.write("--create-if-missing requires --user/-u or --mailing-list/-m")
             sys.exit(1)
