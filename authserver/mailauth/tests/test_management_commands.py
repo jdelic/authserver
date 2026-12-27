@@ -27,6 +27,14 @@ class EmailAliasCommandTests(TestCase):
         self.assertEqual("alice@example.com", payload[0]["alias"])
 
 
+class DomainCommandTests(TestCase):
+    def test_remove_keys(self) -> None:
+        models.Domain.objects.create(name="example.com", jwtkey="key", dkimkey="key")
+        call_command("domain", "edit", "--remove-key", "jwt", "--remove-key", "dkim", "example.com")
+        domain = models.Domain.objects.get(name="example.com")
+        self.assertEqual(("", ""), (domain.jwtkey, domain.dkimkey))
+
+
 class MailingListCommandTests(TestCase):
     def test_create_and_update_addresses(self) -> None:
         call_command("mailinglist", "create", "admins", "ops@example.com")
