@@ -5,7 +5,7 @@ image_resource:
     type: docker-image
     source:
         repository: debian
-        tag: 'bookworm-slim'
+        tag: 'trixie-slim'
 
 
 inputs:
@@ -21,20 +21,21 @@ run:
     args:
         - -c
         - |
-            apt -q update &&
-            apt -q -y upgrade &&
-            apt -q update &&
-            apt --no-install-recommends -q -y -o DPkg::Options::=--force-confold \
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get -q update
+            apt-get -q -y upgrade
+            apt-get --no-install-recommends -q -y -o DPkg::Options::=--force-confold \
                 -o DPkg::Options::=--force-confdef install \
                 python3 python3-virtualenv virtualenv python3-pip
             virtualenv .env
             .env/bin/python -m pip install -U pip virtualenv setuptools wheel
             .env/bin/pip install -U mypy typing-extensions django-stubs types-cryptography \
-                types-requests types-jwt authserver/;
-            cd authserver;
+                types-requests types-jwt authserver/
+            cd authserver
             ../.env/bin/mypy --ignore-missing-imports --install-types --non-interactive \
                 --follow-imports=skip --disallow-untyped-calls --disallow-untyped-defs \
-                authserver &&
-            echo "*************************" &&
-            echo "*** All tests passed! ***" &&
+                authserver
+            echo "*************************"
+            echo "*** All tests passed! ***"
             echo "*************************"
