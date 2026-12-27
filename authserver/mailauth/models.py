@@ -90,6 +90,19 @@ class DomainManager(Manager):
 
         return req_domain
 
+    def find_passkey_domain(self, fqdn: str) -> 'Domain':
+        """
+        The domain whose name is the WebAuthn relying party ID for logins on ``fqdn``: the most specific domain with
+        passkeys enabled that is ``fqdn`` itself or a parent with ``passkeys_subdomains`` set.
+        """
+        parts = fqdn.split(".")
+        names = [".".join(parts[r:]) for r in range(0, len(parts))]
+        candidates = self.filter(Q(name=fqdn) | Q(name__in=names, passkeys_subdomains=True), passkeys_enabled=True)
+        domain = max(candidates, key=lambda d: len(d.name), default=None)
+        if domain is None:
+            raise Domain.DoesNotExist()
+        return cast(Domain, domain)
+
 
 class Domain(models.Model):
     name = models.CharField(max_length=255, unique=True)
@@ -113,6 +126,20 @@ class Domain(models.Model):
                   "outbound, non-forwarded (non-SRS) email. This allows using SES or similar services for sending "
                   "email with higher deliverability. Please note that this flag alone is not enough, mailforwarder "
                   "and your local mail server must have the necessary configuration as well.")
+
+    passkeys_enabled = models.BooleanField(
+        verbose_name="Enable passkey login", default=False,
+        help_text="Allow users to register passkeys for this domain and log in with them. Passkeys only work on the "
+                  "domain they were registered for: if you disable this, or enable passkeys on a subdomain that "
+                  "used this domain's passkeys before, they can't be used there until you revert the change.")
+    passkeys_subdomains = models.BooleanField(
+        verbose_name="Use passkeys for subdomains", default=False,
+        help_text="Also use this domain's passkeys when authserver is opened on a subdomain (e.g. auth.example.com "
+                  "for example.com). If you disable this, existing passkeys can't be used there until you enable it "
+                  "again.")
+    passkey_rp_name = models.CharField(
+        verbose_name="Passkey site name", max_length=255, null=False, blank=True, default="",
+        help_text="The name some devices show when creating or using a passkey. Leave empty to use the domain name.")
 
     objects = DomainManager()
 
@@ -486,6 +513,14 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin, auth_models.Permissi
 
     pgp_key_id = models.CharField("PGP Key ID", max_length=64, blank=True, default="")
     yubikey_serial = models.CharField("Yubikey Serial", max_length=64, blank=True, default="")
+
+    max_passkeys_per_domain = models.PositiveSmallIntegerField(
+        "Max. passkeys per domain", default=5,
+        help_text="How many passkeys this user can register for each domain. 0 prevents new passkeys; existing ones "
+                  "keep working.")
+    # Identifies the account to passkey stores. Random, because the uuid is known to every OpenID Connect client. Set
+    # when the first passkey is registered and never changed.
+    webauthn_user_handle = models.BinaryField(null=True, blank=True, unique=True, editable=False)
 
     USERNAME_FIELD = 'identifier'
     # password and USERNAME_FIELD are autoadded to REQUIRED_FIELDS.

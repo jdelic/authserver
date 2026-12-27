@@ -19,6 +19,7 @@ DATABASES = {}
 INSTALLED_APPS = [
     'mailauth',
     'dockerauth',
+    'passkeys',
     'postgresql_setrole',
     'django_dbconn_retry',
     'vault12factor',
@@ -145,6 +146,9 @@ else:
 
 DOCKERAUTH_ALLOW_UNCONFIGURED_REPOS = django12factor.getenv_bool("DOCKERAUTH_ALLOW_UNCONFIGURED_REPOS")
 
+# names from passkeys.algorithms, e.g. "ES256,RS256"
+PASSKEY_DISABLED_ALGORITHMS = os.getenv("PASSKEY_DISABLED_ALGORITHMS", "").split(",")
+
 JWT_CERTIFICATE_DAYS_VALID = int(os.getenv("JWT_CERT_DAYS_VALID", "365"))
 
 AUTH_USER_MODEL = 'mailauth.MNUser'
@@ -152,6 +156,7 @@ AUTH_USER_MODEL = 'mailauth.MNUser'
 # Validate email addresses against our special DB structure
 AUTHENTICATION_BACKENDS = [
     'mailauth.auth.MNUserAuthenticationBackend',
+    'passkeys.backend.PasskeyBackend',
 ]
 
 # the one exception to the OAUTH2_PROVIDER dict, because this uses Django's 'swappable' builtin

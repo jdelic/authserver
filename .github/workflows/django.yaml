@@ -98,4 +98,4 @@ jobs:
                   envdir .envdir django-admin group remove smokegroup
                   test -f authserver/authserver/static/css/site.css
                   envdir .envdir django-admin collectstatic --noinput
-                  envdir .envdir django-admin test authserver.tests mailauth.tests
+                  envdir .envdir django-admin test authserver.tests mailauth.tests passkeys.tests

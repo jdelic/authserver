@@ -7,13 +7,15 @@ from django.contrib.auth.hashers import make_password
 from django.core.management import call_command
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.loader import MigrationLoader
 from django.test import TransactionTestCase
 
 from mailauth.tests.test_namespaces import FastHasherMixin
 
 
 MIGRATE_FROM = [("mailauth", "0030_alter_mnapplication_allowed_origins_and_more")]
-MIGRATE_TO = [("mailauth", "0031_namespaces")]
+# the tests check the result with the current models, so they need the current schema
+MIGRATE_TO = MigrationLoader(None).graph.leaf_nodes("mailauth")
 
 
 class NamespaceMigrationTests(FastHasherMixin, TransactionTestCase):

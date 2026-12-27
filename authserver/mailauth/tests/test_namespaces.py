@@ -590,6 +590,7 @@ class AdminTests(NamespaceFixtureMixin, TestCase):
             else:
                 data[name] = getattr(value, "pk", value)
         data["app_permissions"] = [perm.pk]
+        data.update({"passkeys-TOTAL_FORMS": "0", "passkeys-INITIAL_FORMS": "0"})
         response = self.client.post(url, data, follow=True)
         self.assertEqual(200, response.status_code)
         self.assertTrue(any("these have no effect: permission perm.a" in str(m)

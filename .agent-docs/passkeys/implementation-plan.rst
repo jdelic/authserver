@@ -2,7 +2,8 @@ Implementation plan: passkey (WebAuthn) login
 =============================================
 
 :Date: 2026-11-30
-:Status: PLANNED — not implemented
+:Status: Phase 1 implemented; phases 2 and 3 are open. Where the code differs
+         from this plan, see "Differences in the implementation" at the end.
 :Revised: 2026-12-25 — signature algorithms: post-quantum first, algorithm
           stored per passkey, algorithms can be switched off (§3.5)
 :Requires: ``.agent-docs/namespaces/implementation-plan.rst`` implemented and
@@ -885,3 +886,34 @@ Phasing
    names, "Add security key" hint button, Signal API calls.
 3. **Phase 3 (optional):** ``amr`` claim, management-command support for
    the passkey fields.
+
+
+Differences in the implementation
+---------------------------------
+
+* **Tab (§8.2):** the "Passkeys" tab is hidden if passkeys are unavailable on the
+  host and the user has none.
+* **Password check (§7.2):** only wrong passwords count towards the 10 per hour,
+  so users can register several passkeys in a row. All registration requests
+  together are limited to 60 per hour.
+* **Sign counter (§6.2):** py_webauthn follows the WebAuthn specification, which
+  is stricter than the rule here: a counter that falls back to 0 is rejected too.
+* **Staff (§7.4):** ``PasskeyBackend.get_user`` also ends existing passkey
+  sessions of users who become staff.
+* **Model (§6.2):** no separate indexes on ``rp_id`` and ``algorithm``, because no
+  frequent query uses them. ``user_name`` allows 511 characters, enough for every
+  alias.
+* **Session (§7.3):** ``authserver_login_method`` isn't stored. Only the optional
+  ``amr`` claim (§10) needs it.
+* **Overlapping requests (§6.2, §7):** a challenge is removed from the session row
+  under a lock, so only one request can use it. A login is rejected if the
+  passkey's counter changed while it was being verified.
+* **Replacing (§3.5, §7.2, §8.2):** there is no "Replace" action. It did the same
+  as deleting a passkey and adding a new one, and was hard to explain.
+* **Algorithms (§3.5, §8.2):** they aren't classified as "legacy", "Older",
+  "Standard" or "Post-quantum" anywhere, only listed in order of preference.
+* **Passkey list (§8.2, §8.4):** instead of a friendly algorithm label, the
+  dashboard shows the algorithm's name, where the passkey is stored and whether
+  it's hardware-backed, as far as the browser and the authenticator report it.
+  ``passkeys/aaguids.py`` (planned for phase 2) names the providers there. It
+  isn't used for default names and has no security key models.

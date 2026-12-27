@@ -74,6 +74,11 @@
         text-decoration: none;
     }
 
+    .btn:disabled {
+        cursor: not-allowed;
+        opacity: 0.5;
+    }
+
     .btn-sm {
         padding-inline: calc(var(--spacing) * 4);
         padding-block: calc(var(--spacing) * 2);
