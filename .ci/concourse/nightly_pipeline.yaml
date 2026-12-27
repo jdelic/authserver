@@ -1,9 +1,9 @@
 resource_types:
-    - name: github-status
-      type: docker-image
+    - name: cogito
+      type: registry-image
       source:
-          repository: dpb587/github-status-resource
-          tag: master
+          repository: pix4d/cogito
+          tag: 0.17.5
 
 
 resources:
@@ -13,12 +13,13 @@ resources:
           uri: https://github.com/jdelic/authserver.git
           branch: develop
     - name: github-status
-      type: github-status
+      type: cogito
+      check_every: never
       source:
+          owner: jdelic
+          repo: authserver
           access_token: ((github.access_token))
-          repository: jdelic/authserver
-          context: ci/nightly
-          branch: develop
+          context_prefix: ci/nightly
 
 
 jobs:
@@ -28,24 +29,41 @@ jobs:
             trigger: true
           - try:
                 put: github-status
+                inputs: [authserver]
+                no_get: true
                 params:
                     state: pending
-                    commit: authserver
           - task: gopythongo
             file: authserver/.ci/concourse/gopythongo.yaml
             params:
-                APTLY_PUBLISH_ENDPOINT: s3:maurusnet:nightly/bookworm
+                APTLY_PUBLISH_ENDPOINT: s3:maurusnet:nightly/trixie
                 APTLY_DISTRIBUTION: mn-nightly
                 REPO: maurusnet
-            on_failure:
-                try:
-                    put: github-status
-                    params:
-                        state: failure
-                        commit: authserver
-            on_success:
-                try:
-                    put: github-status
-                    params:
-                        state: success
-                        commit: authserver
+      on_success:
+          try:
+              put: github-status
+              inputs: [authserver]
+              no_get: true
+              params:
+                  state: success
+      on_failure:
+          try:
+              put: github-status
+              inputs: [authserver]
+              no_get: true
+              params:
+                  state: failure
+      on_error:
+          try:
+              put: github-status
+              inputs: [authserver]
+              no_get: true
+              params:
+                  state: error
+      on_abort:
+          try:
+              put: github-status
+              inputs: [authserver]
+              no_get: true
+              params:
+                  state: abort

@@ -1,3 +1,11 @@
+resource_types:
+    - name: cogito
+      type: registry-image
+      source:
+          repository: pix4d/cogito
+          tag: 0.17.5
+
+
 resources:
     - name: authserver
       type: git
@@ -5,6 +13,14 @@ resources:
           uri: https://github.com/jdelic/authserver.git
           branch: master
           tag_filter: v*.*.*
+    - name: github-status
+      type: cogito
+      check_every: never
+      source:
+          owner: jdelic
+          repo: authserver
+          access_token: ((github.access_token))
+          context_prefix: ci/release
 
 
 jobs:
@@ -12,9 +28,43 @@ jobs:
       plan:
           - get: authserver
             trigger: true
+          - try:
+                put: github-status
+                inputs: [authserver]
+                no_get: true
+                params:
+                    state: pending
           - task: gopythongo
             file: authserver/.ci/concourse/gopythongo.yaml
             params:
-                APTLY_PUBLISH_ENDPOINT: s3:maurusnet:release/bookworm
+                APTLY_PUBLISH_ENDPOINT: s3:maurusnet:release/trixie
                 APTLY_DISTRIBUTION: mn-release
                 REPO: maurusnet-release
+      on_success:
+          try:
+              put: github-status
+              inputs: [authserver]
+              no_get: true
+              params:
+                  state: success
+      on_failure:
+          try:
+              put: github-status
+              inputs: [authserver]
+              no_get: true
+              params:
+                  state: failure
+      on_error:
+          try:
+              put: github-status
+              inputs: [authserver]
+              no_get: true
+              params:
+                  state: error
+      on_abort:
+          try:
+              put: github-status
+              inputs: [authserver]
+              no_get: true
+              params:
+                  state: abort
