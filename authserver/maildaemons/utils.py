@@ -171,7 +171,7 @@ class SaneSMTPServer:
         self.server_name = socket.gethostname() if server_name is None else server_name
         self.daemon_name = daemon_name
 
-    def add_received_header(self, peer: AddressTuple, helo_name: str, msg: bytes) -> bytes:
+    def add_received_header(self, peer: Tuple[str, int], helo_name: str, msg: bytes) -> bytes:
         parser = BytesParser(_class=SaneMessage, policy=_compat32_smtp_policy)
         new_msg = cast(SaneMessage, parser.parsebytes(msg))
         new_msg.prepend_header("Received",
