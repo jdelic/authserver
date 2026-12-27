@@ -53,7 +53,7 @@ class ForwarderServer(SaneSMTPServer):
         data = self.add_received_header(peer, helo_name, data)
 
         remaining_rcpttos = list(rcpttos)  # ensure that new_rcpttos is a mutable list
-        combined_rcptto = {}  # type: Dict[str, List[str]]  # { new_mailfrom: [recipients] }
+        combined_rcptto: Dict[str, List[str]] = {}  # { new_mailfrom: [recipients] }
 
         def add_rcptto(mfrom: str, rcpt: Union[str, List[str]]) -> None:
             if mfrom in combined_rcptto:
@@ -87,7 +87,7 @@ class ForwarderServer(SaneSMTPServer):
                 return "421 Processing problem. Please try again later."
 
             # implement domain catch-all redirect
-            domain = None  # type: Optional[Domain]
+            domain: Optional[Domain] = None
             try:
                 domain = Domain.objects.get(name__iexact=rcptdomain)
             except Domain.DoesNotExist:
@@ -135,8 +135,8 @@ class ForwarderServer(SaneSMTPServer):
                 return "421 Processing problem. Please try again later."
 
             try:
-                alias = EmailAlias.objects.get(mailprefix__iexact=user_mailprefix,
-                                               domain__name__iexact=rcptdomain)  # type: EmailAlias
+                alias: EmailAlias = EmailAlias.objects.get(mailprefix__iexact=user_mailprefix,
+                                                           domain__name__iexact=rcptdomain)
             except EmailAlias.DoesNotExist:
                 # OpenSMTPD shouldn't even call us for invalid addresses if we're configured correctly
                 _log.debug("Not a local mail address: %s (from: %s, prefix: %s)",
@@ -165,7 +165,7 @@ class ForwarderServer(SaneSMTPServer):
         if len(combined_rcptto.keys()) == 1:
             _log.debug("Only one mail envelope sender, forwarding is atomic")
 
-        results = {k: "unsent" for k in combined_rcptto.keys()}  # type: Dict[str, str]
+        results: Dict[str, str] = {k: "unsent" for k in combined_rcptto.keys()}
         for new_mailfrom in combined_rcptto.keys():
             domain = None
             if "@" in new_mailfrom:  # no "@" in bounces

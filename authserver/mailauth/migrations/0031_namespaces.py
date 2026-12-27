@@ -92,14 +92,14 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
     alias_count = Counter(a.user_id for a in aliases if a.user_id is not None)
     # upper/lower case is ignored in mail prefixes
     by_key = {(a.key, a.domain_id): a for a in aliases}
-    spellings = defaultdict(list)  # type: Dict[Tuple[str, int], List[AliasRow]]
+    spellings: Dict[Tuple[str, int], List[AliasRow]] = defaultdict(list)
     for a in aliases:
         spellings[(a.key, a.domain_id)].append(a)
 
-    reserved_kept = []  # type: List[AliasRow]
-    links = []  # type: List[Tuple[AliasRow, AliasRow]]
-    blocking = []  # type: List[BlockingRow]
-    missing_bases = defaultdict(list)  # type: Dict[Tuple[str, int], List[AliasRow]]
+    reserved_kept: List[AliasRow] = []
+    links: List[Tuple[AliasRow, AliasRow]] = []
+    blocking: List[BlockingRow] = []
+    missing_bases: Dict[Tuple[str, int], List[AliasRow]] = defaultdict(list)
 
     def subuser_candidate_problem(alias: AliasRow, owner_fix: str) -> Optional[Tuple[str, str]]:
         """
@@ -216,7 +216,7 @@ def analyze(aliases: List[AliasRow], users: List[UserRow]) -> NamespacePlan:
                               "because %s" % (base_address, base_owner, result[0]),
                 result[1]))
 
-    reserved_bases = []  # type: List[ReservedBase]
+    reserved_bases: List[ReservedBase] = []
     for (_, domain_id), members in sorted(missing_bases.items(), key=lambda i: (i[1][0].domain_name, i[0][0])):
         base_prefix = _split(members[0].mailprefix)[0].lower()
         owner_fix = "create %s@%s for the user who should own this namespace and give the alias to them" % (
@@ -253,7 +253,7 @@ def load_grants(connection: Any) -> Dict[Any, Grants]:
     The application permissions and groups of all users by user id. Only reads tables and columns that exist
     before the migration.
     """
-    grants = defaultdict(lambda: Grants({}, {}))  # type: Dict[Any, Grants]
+    grants: Dict[Any, Grants] = defaultdict(lambda: Grants({}, {}))
     with connection.cursor() as cur:
         cur.execute("""
             SELECT "up".mnuser_id, "perm".id, "perm".permission_name

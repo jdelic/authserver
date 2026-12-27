@@ -123,7 +123,7 @@ class ModelErrorsAsNonFieldErrorsMixin:
 
     def _update_errors(self, errors: ValidationError) -> None:
         if hasattr(errors, "error_dict"):
-            remapped = {}  # type: Dict[str, List[ValidationError]]
+            remapped: Dict[str, List[ValidationError]] = {}
             for field, messages in errors.error_dict.items():
                 key = field if field in self.fields else NON_FIELD_ERRORS
                 remapped.setdefault(key, []).extend(messages)

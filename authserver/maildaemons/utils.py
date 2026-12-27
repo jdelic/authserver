@@ -114,8 +114,8 @@ class SMTPWrapper:
 
 class SaneMessage(Message):
     def __init__(self, *args: Any) -> None:
-        self.policy = compat32  # type: Policy
-        self._headers = []  # type: List[Any]
+        self.policy: Policy = compat32
+        self._headers: List[Any] = []
         super().__init__(*args)
 
     def prepend(self, name: str, val: str) -> None:

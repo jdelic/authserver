@@ -137,7 +137,7 @@ if DATABASES["default"]["ENGINE"] == 'django.db.backends.postgresql':
         DATABASES["default"]["OPTIONS"]["sslkey"] = os.getenv("DB_SSLKEY")
 
 if DEBUG:
-    ALLOWED_HOSTS = ['*']  # type: List[str]
+    ALLOWED_HOSTS: List[str] = ['*']
     CORS_ORIGIN_ALLOW_ALL = True
 else:
     # remove empty strings '' from the list

@@ -15,7 +15,7 @@ class PasskeyProvider(NamedTuple):
     hardware_backed: Optional[bool]
 
 
-PROVIDERS = {
+PROVIDERS: Dict[UUID, PasskeyProvider] = {
     UUID("08987058-cadc-4b81-b6e1-30de50dcbe96"): PasskeyProvider("Windows Hello", True),
     UUID("9ddd1817-af5a-4672-a2b9-3e3dd95000a9"): PasskeyProvider("Windows Hello", True),
     UUID("6028b017-b1d4-4c02-b4b3-afcdafc96bb2"): PasskeyProvider("Windows Hello", False),
@@ -36,4 +36,4 @@ PROVIDERS = {
     UUID("b78a0a55-6ef8-d246-a042-ba0f6d55050c"): PasskeyProvider("LastPass", False),
     UUID("b84e4048-15dc-4dd0-8640-f4f60813c8af"): PasskeyProvider("NordPass", False),
     UUID("50726f74-6f6e-5061-7373-50726f746f6e"): PasskeyProvider("Proton Pass", False),
-}  # type: Dict[UUID, PasskeyProvider]
+}

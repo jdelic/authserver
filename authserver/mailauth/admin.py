@@ -366,7 +366,7 @@ class EmailAliasAdmin(admin.ModelAdmin):
     def get_deleted_objects(self, objs: Any, request: HttpRequest) -> Any:
         deleted_objects, model_count, perms_needed, protected = super().get_deleted_objects(objs, request)
         # owner aliases are deleted with their base alias by a signal handler, so the collector doesn't see them
-        owner_aliases = []  # type: List[EmailAlias]
+        owner_aliases: List[EmailAlias] = []
         selected = set(o.pk for o in objs)
         for obj in objs:
             if obj.user_id is not None and namespaces.is_base_prefix(obj.mailprefix):

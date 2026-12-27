@@ -16,7 +16,7 @@ def find_parent_domain(apps: 'Apps', fqdn: str,
                        require_jwt_subdomains_set: bool = True) -> Union['mailauth_models.Domain', None]:
     # import mailauth.models.Domain here so importing this module does not depend on Django to be initialized
     Domain = cast('Type[mailauth_models.Domain]', apps.get_model('mailauth', 'Domain'))
-    req_domain = None  # type: Optional[mailauth_models.Domain]
+    req_domain: Optional[mailauth_models.Domain] = None
 
     # results in ['sub.example.com', 'example.com', 'com']
     parts = fqdn.split(".")

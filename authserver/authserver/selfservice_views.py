@@ -203,7 +203,7 @@ class DashboardContextMixin:
         if not passkey_context["passkey_domains"]:
             tabs = [tab for tab in tabs if tab != DASHBOARD_TAB_PASSKEYS]
         active_tab = active_tab or request.GET.get("tab")
-        context = {
+        context: dict[str, Any] = {
             "service_user_form": (
                 service_user_form if service_user_form is not None else ServiceUserCreateForm(user)
             ),
@@ -213,7 +213,7 @@ class DashboardContextMixin:
             "service_users": self.get_service_users(user),
             "is_subuser": user.is_subuser,
             **passkey_context,
-        }  # type: dict[str, Any]
+        }
         if user.is_subuser:
             context["namespace_alias"] = user.namespace_alias
             context["namespace_owner"] = user.namespace_owner

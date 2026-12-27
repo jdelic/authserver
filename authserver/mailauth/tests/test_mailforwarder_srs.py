@@ -31,7 +31,7 @@ class _FakeEmailAlias:
     class DoesNotExist(Exception):
         pass
 
-    objects = None  # type: Any
+    objects: Any = None
 
 
 class _FakeEmailAliasManager:
@@ -55,7 +55,7 @@ class ForwarderSRSTests(SimpleTestCase):
             local_delivery=("127.0.0.1", 10045),
             srs_secret=srs_secret,
         )
-        sent = []  # type: List[Tuple[str, Sequence[str], bytes]]
+        sent: List[Tuple[str, Sequence[str], bytes]] = []
         server.add_received_header = lambda peer, helo_name, data: data  # type: ignore[assignment]
 
         def sendmail(from_addr: str, to_addrs: Sequence[str], msg: bytes, *args: Any, **kwargs: Any) -> str:
