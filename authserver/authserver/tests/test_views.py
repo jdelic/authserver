@@ -266,11 +266,47 @@ class SelfServiceViewTests(TestCase):
 
         back_response = self.client.post(
             reverse("selfservice-mailing-list-convert-alias", args=[self.secondary_alias.id]),
+            {"confirmed": ["ops@example.net", "alerts@example.net"]},
         )
         self.assertRedirects(back_response, f"{reverse('selfservice-dashboard')}?tab=aliases")
         self.secondary_alias.refresh_from_db()
         self.assertEqual(self.user, self.secondary_alias.user)
         self.assertIsNone(self.secondary_alias.forward_to)
+
+    def test_removing_a_mailing_list_needs_confirmation_of_its_recipients(self) -> None:
+        self.client.force_login(self.user)
+        for name in ["selfservice-mailing-list-delete", "selfservice-mailing-list-convert-alias"]:
+            with self.subTest(view=name):
+                mailing_list = models.MailingList.objects.create(name="Team", owner=self.user,
+                                                                 addresses=["a@example.net"])
+                first, last = [
+                    models.EmailAlias.objects.create(mailprefix=f"{prefix}{len(name)}", domain=self.domain,
+                                                     forward_to=mailing_list)
+                    for prefix in ["team", "crew"]
+                ]
+                # the list keeps its other alias
+                self.assertEqual(302, self.client.post(reverse(name, args=[first.pk])).status_code)
+
+                url = reverse(name, args=[last.pk])
+                self.assertContains(self.client.post(url), "<li>a@example.net</li>", html=True)
+                mailing_list.addresses = ["a@example.net", "b@example.net"]
+                mailing_list.save()
+                response = self.client.post(url, {"confirmed": ["a@example.net"]})
+                self.assertContains(response, "the list has changed since you confirmed it")
+                self.assertContains(response, "<li>b@example.net</li>", html=True)
+                last.refresh_from_db()
+                self.assertEqual(mailing_list, last.forward_to)
+
+                response = self.client.post(url, {"confirmed": ["a@example.net", "b@example.net"]})
+                self.assertEqual(302, response.status_code)
+                self.assertFalse(models.MailingList.objects.filter(pk=mailing_list.pk).exists())
+
+    def test_removing_a_mailing_list_without_recipients_needs_no_confirmation(self) -> None:
+        self.client.force_login(self.user)
+        mailing_list = models.MailingList.objects.create(name="Empty", owner=self.user, addresses=[])
+        alias = models.EmailAlias.objects.create(mailprefix="empty", domain=self.domain, forward_to=mailing_list)
+        self.assertEqual(302, self.client.post(reverse("selfservice-mailing-list-delete", args=[alias.pk])).status_code)
+        self.assertFalse(models.MailingList.objects.filter(pk=mailing_list.pk).exists())
 
     def test_user_can_bulk_block_unblock_and_delete_aliases(self) -> None:
         self.client.force_login(self.user)
@@ -338,9 +374,10 @@ class SelfServiceViewTests(TestCase):
         self.assertContains(create_response, "Created service user svc-new. Password: password-12345")
         service_user = models.MNServiceUser.objects.get(username="svc-new")
 
-        delete_response = self.client.post(
-            reverse("selfservice-service-user-delete", args=[service_user.id]),
-        )
+        delete_url = reverse("selfservice-service-user-delete", args=[service_user.id])
+        self.assertContains(self.client.get(delete_url), "svc-new (CardDAV sync)")
+        self.assertTrue(models.MNServiceUser.objects.filter(pk=service_user.pk).exists())
+        delete_response = self.client.post(delete_url)
         self.assertRedirects(delete_response, f"{reverse('selfservice-dashboard')}?tab=service-users")
         self.assertFalse(models.MNServiceUser.objects.filter(pk=service_user.pk).exists())
 

@@ -118,7 +118,8 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
     def test_owner_cannot_touch_other_owners_subusers(self) -> None:
         bob_sub = self.make_subuser(self.bob_alias, "sub")
         for name, method in [("selfservice-subuser-edit", "get"), ("selfservice-subuser-edit", "post"),
-                             ("selfservice-subuser-password", "post"), ("selfservice-subuser-activate", "post"),
+                             ("selfservice-subuser-password", "get"), ("selfservice-subuser-password", "post"),
+                             ("selfservice-subuser-activate", "post"),
                              ("selfservice-subuser-deactivate", "post"), ("selfservice-subuser-delete", "get"),
                              ("selfservice-subuser-delete", "post")]:
             with self.subTest(view=name, method=method):
@@ -132,6 +133,9 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
         sub = self.make_subuser(self.owner_alias, "failsafe")
         svc = models.MNServiceUser.objects.create(user=sub, username="svc-failsafe")
 
+        response = self.client.get(reverse("selfservice-subuser-password", args=[sub.pk]))
+        self.assertContains(response, "Create a new password?")
+        self.assertEqual(sub, authenticate(username="jonas-failsafe@example.com", password="subsecret"))
         response = self.client.post(reverse("selfservice-subuser-password", args=[sub.pk]))
         self.assertEqual(200, response.status_code)
         password = response.context["password"]

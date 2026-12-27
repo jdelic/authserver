@@ -1,0 +1,31 @@
+{% extends "registration/base.html" %}
+
+{# see selfservice_views.ConfirmationMixin #}
+{% block title %}{{ title }} | {{ company_name }}{% endblock %}
+
+{% block body %}
+    <div class="mx-auto w-full max-w-3xl">
+        <section class="panel">
+            <a href="{{ cancel_url }}" class="inline-flex items-center gap-2 text-sm font-semibold text-slate-500 transition hover:text-slate-700">← Back to dashboard</a>
+            <h1 class="mt-6 break-words text-3xl font-semibold text-slate-950">{{ title }}</h1>
+            {% if changed %}
+                <p class="mt-6 text-sm font-semibold leading-6 text-amber-600">Nothing has been changed yet: the list has changed since you confirmed it. Please check it again.</p>
+            {% endif %}
+            <p class="mt-3 break-words text-sm leading-6 text-slate-600">{{ description }}</p>
+            {% if items %}
+                <ul class="mt-4 space-y-3 break-all text-sm text-slate-700">
+                    {% for item in items %}
+                        <li>{{ item }}</li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
+
+            <form method="post" class="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                {% csrf_token %}
+                {% for item in items %}<input type="hidden" name="confirmed" value="{{ item }}" />{% endfor %}
+                <a href="{{ cancel_url }}" class="btn btn-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">{{ button }}</button>
+            </form>
+        </section>
+    </div>
+{% endblock %}
