@@ -15,7 +15,7 @@ _CPT = TypeVar("_CPT", bound=CommandParser)
 
 
 class Command(BaseCommand):
-    def _add_permission_subparsers(self, subparser: _SubParsersAction[_CPT], parser_class: Type[_CPT]) -> None:
+    def _add_permission_subparsers(self, subparser: "_SubParsersAction[_CPT]", parser_class: Type[_CPT]) -> None:
         group_parser = subparser.add_parser("group", help="Manage group permissions (unimplemented)")
         group_sp = group_parser.add_subparsers(title="Manage group permissions (unimplemented)",
                                                parser_class=parser_class,
@@ -25,7 +25,7 @@ class Command(BaseCommand):
                                              parser_class=parser_class,
                                              dest="accesssubcmd")
 
-        def create_allow_deny_cmds(localsubparser: _SubParsersAction[_CPT], entity_name: str) -> None:
+        def create_allow_deny_cmds(localsubparser: "_SubParsersAction[_CPT]", entity_name: str) -> None:
             allow_p = localsubparser.add_parser("allow", help="Give a %s access" % entity_name)
             allow_p.add_argument("--name", dest="name", default=None,
                                  help="Find %s by name." % entity_name)
