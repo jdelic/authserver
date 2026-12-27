@@ -218,3 +218,16 @@ class OAuth2CommandTests(TestCase):
             call_command("oauth2", "list", "--search-client-name", "does-not-exist")
         self.assertNotIn(self.app.client_id, out.getvalue())
         self.assertIn("Client name not found", err.getvalue())
+
+
+class DomainEditSubdomainSigningTests(TestCase):
+    def edit(self, *args: str) -> bool:
+        call_command("domain", "edit", *args, "example.com")
+        return models.Domain.objects.get(name="example.com").jwt_subdomains
+
+    def test_only_changes_when_requested(self) -> None:
+        models.Domain.objects.create(name="example.com")
+        self.assertFalse(self.edit("--dkim-selector", "mail"))
+        self.assertTrue(self.edit("--jwt-allow-subdomain-signing", "true"))
+        self.assertTrue(self.edit("--dkim-selector", "mail2"))
+        self.assertFalse(self.edit("--jwt-allow-subdomain-signing", "false"))
