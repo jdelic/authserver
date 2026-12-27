@@ -9,6 +9,7 @@ from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.db import connection
+from django.templatetags.static import static
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext, override_settings
 from django.urls import reverse
@@ -658,7 +659,7 @@ class ManagementTests(PasskeyTestCase):
         response = self.get_dashboard(tab="logins")
         self.assertNotContains(response, 'data-dashboard-tab="passkeys"')
         self.assertContains(response, 'data-confirm="Delete passkey')
-        self.assertContains(response, "js/passkeys.js", count=1)
+        self.assertContains(response, static("js/passkeys.js"), count=1)
 
     def test_subusers_have_their_own_passkeys(self) -> None:
         sub = self.make_subuser(self.owner_alias, "shop")
