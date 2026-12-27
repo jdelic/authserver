@@ -40,8 +40,10 @@ class SMTPWrapper:
     def __init__(self, *,
                  relay: AddressTuple,
                  error_relay: Optional[AddressTuple] = None) -> None:
-        self.external_ip, self.external_port = relay
-        self.error_relay = error_relay
+        self.external_ip = relay[0]
+        self.external_port = relay[1]
+        self.error_relay_ip = error_relay[0] if error_relay else None
+        self.error_relay_port = error_relay[1] if error_relay else None
 
     def _format_denied_recipients(self, original_mail: bytes, recipients: Sequence[str]) -> bytes:
         parser = BytesParser()
@@ -86,8 +88,8 @@ class SMTPWrapper:
             except smtplib.SMTPRecipientsRefused as e:
                 _log.info("Some or all recipients where refused by the downstream server: %s",
                           ", ".join(e.recipients.keys()))
-                if self.error_relay is not None and all(self.error_relay):
-                    with smtplib.SMTP(*self.error_relay) as smtp_r:
+                if self.error_relay_ip and self.error_relay_port:
+                    with smtplib.SMTP(self.error_relay_ip, self.error_relay_port) as smtp_r:
                         try:
                             smtp_r.sendmail(
                                 "<>",
