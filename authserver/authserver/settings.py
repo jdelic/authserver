@@ -212,7 +212,11 @@ SPAPI_DBUSERS = [s.strip() for s in os.getenv("SPAPI_DBUSERS", "").split(",")]
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/1.10/howto/static-files/
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    # adds a hash to the file names, so browsers never use an outdated file. Needs "collectstatic" to have been run.
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
 STATIC_URL = "/static/"
 STATIC_ROOT = os.path.join(BASE_DIR, "static")
 STATICFILES_DIRS = [os.path.join(BASE_DIR, "authserver", "static")]
@@ -221,7 +225,7 @@ STATICFILES_DIRS = [os.path.join(BASE_DIR, "authserver", "static")]
 COMPANY_NAME = os.getenv("AUTHSERVER_ENTITY_NAME", "FooBar Co.")
 COMPANY_LOGO_URL = os.getenv("AUTHSERVER_ENTITY_LOGO", "/static/replaceme.png")
 
-SELECT2_JS = '/static/vendor/select2/select2.full.min.js'
-SELECT2_CSS = '/static/vendor/select2/select2.min.css'
-SELECT2_I18N_PATH = '/static/vendor/select2/i18n'
+SELECT2_JS = 'vendor/select2/select2.full.min.js'
+SELECT2_CSS = 'vendor/select2/select2.min.css'
+SELECT2_I18N_PATH = 'vendor/select2/i18n'
 SELECT2_I18N_AVAILABLE_LANGUAGES = ['en']
