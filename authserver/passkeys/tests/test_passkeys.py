@@ -1,4 +1,5 @@
 import json
+import time
 from io import StringIO
 from typing import Any, Dict, List, Optional, cast
 from unittest.mock import patch
@@ -438,9 +439,11 @@ class LoginTests(PasskeyTestCase):
         self.assertNotContains(response, "passkey")
 
     def test_login_options_are_rate_limited(self) -> None:
-        for _ in range(30):
-            self.assertEqual(200, self.post("passkey-login-options", {}).status_code)
-        self.assertEqual(429, self.post("passkey-login-options", {}).status_code)
+        # the limit starts over every minute, so stop the clock
+        with patch("time.time", return_value=time.time()):
+            for _ in range(30):
+                self.assertEqual(200, self.post("passkey-login-options", {}).status_code)
+            self.assertEqual(429, self.post("passkey-login-options", {}).status_code)
 
     def test_requires_csrf_token(self) -> None:
         client = self.client_class(enforce_csrf_checks=True)
