@@ -2,7 +2,7 @@ import base64
 import hashlib
 import json
 import secrets
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from django.test import TestCase
@@ -67,7 +67,7 @@ class RFC9207AuthzResponseIssTests(TestCase):
         )
 
     def _authorize(self, app: models.MNApplication, redirect_uri: str, code_verifier: str,
-                   state: "str | None" = None) -> Any:
+                   state: Optional[str] = None) -> Any:
         code_challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
             .rstrip(b"=")
