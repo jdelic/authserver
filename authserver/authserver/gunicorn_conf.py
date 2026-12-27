@@ -1,7 +1,7 @@
 import os
 from datetime import datetime
 
-from pythonjsonlogger import json as jsonlogger
+from pythonjsonlogger import jsonlogger
 from typing import Dict, Any
 
 
@@ -52,6 +52,18 @@ LOGGING = {
         "": {
             "handlers": ["application_logs"],
             "level": os.getenv("APPLICATION_LOGLEVEL", "INFO"),
+            "propagate": True,
+        },
+        "aiosmtpd": {
+            "level": os.getenv("AIOSMTP_LOGLEVEL", "ERROR"),
+            "propagate": True,
+        },
+        "aiosmtp": {
+            "level": os.getenv("AIOSMTP_LOGLEVEL", "ERROR"),
+            "propagate": True,
+        },
+        "mail.log": {
+            "level": os.getenv("AIOSMTP_LOGLEVEL", "ERROR"),
             "propagate": True,
         },
         "gunicorn.access": {

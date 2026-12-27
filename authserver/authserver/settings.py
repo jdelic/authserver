@@ -19,6 +19,7 @@ DATABASES = {}
 INSTALLED_APPS = [
     'mailauth',
     'dockerauth',
+    'passkeys',
     'postgresql_setrole',
     'django_dbconn_retry',
     'vault12factor',
@@ -36,6 +37,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'authserver.middleware.SearchEngineBlockMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
@@ -43,6 +45,7 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
+    'authserver.middleware.ServiceUserSessionGuardMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
@@ -143,6 +146,9 @@ else:
 
 DOCKERAUTH_ALLOW_UNCONFIGURED_REPOS = django12factor.getenv_bool("DOCKERAUTH_ALLOW_UNCONFIGURED_REPOS")
 
+# names from passkeys.algorithms, e.g. "ES256,RS256"
+PASSKEY_DISABLED_ALGORITHMS = os.getenv("PASSKEY_DISABLED_ALGORITHMS", "").split(",")
+
 JWT_CERTIFICATE_DAYS_VALID = int(os.getenv("JWT_CERT_DAYS_VALID", "365"))
 
 AUTH_USER_MODEL = 'mailauth.MNUser'
@@ -150,6 +156,7 @@ AUTH_USER_MODEL = 'mailauth.MNUser'
 # Validate email addresses against our special DB structure
 AUTHENTICATION_BACKENDS = [
     'mailauth.auth.MNUserAuthenticationBackend',
+    'passkeys.backend.PasskeyBackend',
 ]
 
 # the one exception to the OAUTH2_PROVIDER dict, because this uses Django's 'swappable' builtin
@@ -163,6 +170,15 @@ OAUTH2_PROVIDER = {
     # This is here because django-oauth-toolkit checks for it in oauth2_provider.models, but we provide the keys
     # from the Domain object associated with the JWT
     'OIDC_RSA_PRIVATE_KEY': '<unused>',
+    # RFC 9207: we emit the `iss` authorization-response parameter ourselves
+    # (see mailauth/oauth2_backends.py) because upstream's issuer derivation
+    # cannot produce our per-host 'https://<host>/o2' issuers. Pinned False so
+    # the django-oauth-toolkit 4.0 default flip cannot turn on the upstream
+    # emission (which would produce a mismatching 'https://<host>' issuer and
+    # break RFC 9207-validating clients). Do not remove without reading
+    # .agent-docs/dcr-cimd-authz-iss/implementation-plan.rst section 5.
+    'COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS': False,
+    'OAUTH2_BACKEND_CLASS': 'mailauth.oauth2_backends.MNOAuthLibCore',
 }
 
 # we use our own modular crypt format sha256 hasher for maximum compatibility
@@ -201,7 +217,11 @@ SPAPI_DBUSERS = [s.strip() for s in os.getenv("SPAPI_DBUSERS", "").split(",")]
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/1.10/howto/static-files/
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    # adds a hash to the file names, so browsers never use an outdated file. Needs "collectstatic" to have been run.
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
 STATIC_URL = "/static/"
 STATIC_ROOT = os.path.join(BASE_DIR, "static")
 STATICFILES_DIRS = [os.path.join(BASE_DIR, "authserver", "static")]
@@ -210,7 +230,7 @@ STATICFILES_DIRS = [os.path.join(BASE_DIR, "authserver", "static")]
 COMPANY_NAME = os.getenv("AUTHSERVER_ENTITY_NAME", "FooBar Co.")
 COMPANY_LOGO_URL = os.getenv("AUTHSERVER_ENTITY_LOGO", "/static/replaceme.png")
 
-SELECT2_JS = '/static/vendor/select2/select2.full.min.js'
-SELECT2_CSS = '/static/vendor/select2/select2.min.css'
-SELECT2_I18N_PATH = '/static/vendor/select2/i18n'
+SELECT2_JS = 'vendor/select2/select2.full.min.js'
+SELECT2_CSS = 'vendor/select2/select2.min.css'
+SELECT2_I18N_PATH = 'vendor/select2/i18n'
 SELECT2_I18N_AVAILABLE_LANGUAGES = ['en']

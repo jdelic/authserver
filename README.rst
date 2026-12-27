@@ -42,11 +42,6 @@ Planned features
   non-standard HTTP API to register as an OAuth2 client and get their OAuth2
   credentials, cutting down on manual configuration.
 
-* OpenID Connect support
-
-* Service-specific username and passwords for systems that don't support
-  OAuth2/OIDC
-
 * add Google Authenticator support via ``django-otp``
 
 
@@ -57,15 +52,22 @@ from this repository:
 
 .. code-block:: shell
 
-    $ virtualenv -p python3 authserver
-    $ authserver/bin/pip install net.maurus.authserver
+    $ git clone https://github.com/jdelic/authserver/
+    $ virtualenv -p python3 .env
+    $ .env/bin/pip install authserver/
+
+Run ``django-admin collectstatic`` after every install or update and then restart
+authserver. Without it, pages fail with an error 500. The Debian package already
+includes the collected files. See below for how to run ``django-admin``.
 
 
-Or for Debian 9.0 Buster:
+Or for Debian 13.0 Trixie:
 
 .. code-block:: shell
 
-    $ echo "deb http://repo.maurus.net/nightly/buster mn-nightly main" >> /etc/apt/sources.list.d/maurusnet.list
+    $ wget -O /tmp/mnkey.pem -q http://repo.maurus.net/02CBD940A78049AF.pem
+    $ gpg --dearmor -o /etc/apt/keyrings/maurusnet-archive-keyring.gpg /tmp/mnkey.pem
+    $ echo "deb [signed-by=/etc/apt/keyrings/maurusnet-archive-keyring.gpg] http://repo.maurus.net/release/trixie mn-release main" >> /etc/apt/sources.list.d/maurusnet.list
     $ apt update
     $ apt install authserver authclient
 
@@ -169,13 +171,31 @@ OpenSMTPD to validate user accounts.
 N   Function Name                        Description
 ==  ===================================  =====================================
 1   ``authserver_get_credentials(        Gets a username password pair for the
-    varchar)``                           provided email address together with
-                                         the primary delivery email address.
-                                         (Users can log in with every email
-                                         alias and their account password.)
-2   ``authserver_check_domain(           Checks whether the passed domain is a
+    varchar)``                           provided email address or service
+                                         user name together with the primary
+                                         delivery email address. (Users can log
+                                         in with every email alias and their
+                                         account password.) Returns a row for
+                                         every active ``MNUser`` with a
+                                         password; the primary delivery
+                                         address is ``NULL`` if there is none.
+                                         Sub-users (and their service users)
+                                         get their namespace owner's delivery
+                                         address (``NULL`` in reserved
+                                         namespaces) and require the owner to
+                                         be active, too. Deciding whether a row
+                                         without a delivery address is usable
+                                         is up to the caller.
+2   ``authserver_get_credentials(        Like the single-argument variant, but
+    varchar, varchar)``                  only returns a row when the owning
+                                         ``MNUser`` has the requested
+                                         application permission directly or via
+                                         group membership. A sub-user's
+                                         permissions are intersected with its
+                                         namespace owner's.
+3   ``authserver_check_domain(           Checks whether the passed domain is a
     varchar)``                           valid delivery domain.
-3   ``authserver_resolve_alias(varchar,  Resolves email addresses to known
+4   ``authserver_resolve_alias(varchar,  Resolves email addresses to known
     boolean)``                           ``MNUser`` or ``MailingList``
                                          instances. Resolving a primary
                                          delivery address will return the
@@ -188,7 +208,7 @@ N   Function Name                        Description
                                          the resolved address is a
                                          ``MailingList`` it will return the
                                          input unchanged.
-4   ``authserver_iterate_users()``       Returns a list of all valid delivery
+5   ``authserver_iterate_users()``       Returns a list of all valid delivery
                                          mailboxes.
 ==  ===================================  =====================================
 
@@ -196,7 +216,16 @@ Access to the stored procedure API is managed by the ``django-admin.py spapi``
 command which allows you to ``grant`` access to database users, ``install`` the
 stored procedures on the database and ``check`` whether the stored procedures
 have been installed or if a specific database user has ``execute`` access to
-the stored procedures. For more information, please run:
+the stored procedures. Only database users that have been granted access can
+execute them.
+
+When upgrading from v0.1.122 or older, run ``spapi grant <database user>`` for
+your mail server's database user **before** ``spapi install``. Older versions
+let every database user execute the stored procedures and lost the grants on
+every ``install``, so your mail server may depend on access that ``install``
+now removes. Grants made before ``install`` are kept.
+
+For more information, please run:
 
 .. code-block:: shell
 
@@ -217,6 +246,36 @@ admin interface or ``manage.py oauth2|permissions`` and assign scopes to users
 and groups respectively. The authorization view will list the scopes for the
 user to approve unless automatic authorization is turned on for the OAuth2
 client.
+
+
+Passkeys
+--------
+Users who are not staff can log in with a passkey instead of their password. The
+password keeps working. Passkeys need HTTPS and are off by default. To use them,
+open a domain in the Django admin and set:
+
+* "Enable passkey login". Passkeys belong to a domain and can't be moved to
+  another one.
+* "Use passkeys for subdomains", if authserver runs on a subdomain, for example
+  on ``auth.example.com`` with the domain ``example.com``.
+
+Users add their passkeys on the "Passkeys" tab of the dashboard, by default up to
+5 per domain. Admins can change this limit and delete lost passkeys on the user's
+page in the Django admin.
+
+New passkeys use the first signature algorithm in this list that the user's
+device or password manager supports: ``ML-DSA-44``, ``ML-DSA-65``, ``ML-DSA-87``
+(post-quantum), ``ES384``, ``EdDSA``, ``ES256``, ``RS256``. If one of them turns
+out to be insecure, set the environment variable ``PASSKEY_DISABLED_ALGORITHMS``
+to a comma-separated list of names, for example ``ES256,RS256``. Passkeys that
+use these algorithms can't be used to log in anymore. ``manage.py passkeys
+algorithms`` shows how many users that affects.
+
+Passkey requests are rate-limited, like the other login endpoints. By default,
+every gunicorn worker counts on its own, so with two workers up to twice as many
+requests are possible. For exact limits, set ``CACHE_URL`` to a cache that all
+workers share. Login requests are counted per client IP address. If authserver
+only sees the address of your reverse proxy, all users share these limits.
 
 
 Docker Auth

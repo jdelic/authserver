@@ -1,0 +1,14 @@
+{% load static %}
+{% if passkeys_available %}
+    {# passkeys.js shows this if the browser supports passkeys #}
+    <div class="mt-6 hidden" data-passkey-login data-options-url="{% url 'passkey-login-options' %}" data-verify-url="{% url 'passkey-login-verify' %}" data-next="{{ next|default:'/' }}" data-csrf-token="{{ csrf_token }}">
+        <div class="flex items-center gap-3 text-sm text-slate-500">
+            <span class="h-px flex-1 bg-slate-200"></span>
+            or
+            <span class="h-px flex-1 bg-slate-200"></span>
+        </div>
+        <button type="button" class="btn btn-secondary mt-6 w-full" data-passkey-login-button>Sign in with a passkey</button>
+        <div class="mt-4 hidden rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert" data-passkey-error></div>
+    </div>
+    <script src="{% static 'js/passkeys.js' %}" defer></script>
+{% endif %}

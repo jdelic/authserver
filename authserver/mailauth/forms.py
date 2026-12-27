@@ -18,7 +18,7 @@ from django.utils.html import format_html
 from django.utils.safestring import SafeString
 from django_select2.forms import Select2TagWidget
 
-from mailauth.models import MNUser, Domain, MailingList, MNServiceUser
+from mailauth.models import MNUser, Domain, EmailAlias, MailingList, MNServiceUser, EmailAgentAuthToken
 from mailauth.utils import import_rsa_key
 
 
@@ -35,7 +35,7 @@ class DisplayHiddenInput(forms.HiddenInput):
         return False
 
 
-class MNServiceUserCreationForm(forms.ModelForm['MNServiceUser']):
+class MNServiceUserCreationForm(forms.ModelForm):
     username = forms.CharField(widget=DisplayHiddenInput, initial=uuid.uuid4)
     password = forms.CharField(
         label="Password",
@@ -125,7 +125,7 @@ class RSAKeyWidget(widgets.AdminTextareaWidget):
             if self.show_dkim:
                 ret += format_html("""
 <pre>
-"v=DKIM1\\; k=rsa\\; p={split_key}</pre>
+"v=DKIM1\\; k=rsa\\; p=" {split_key}</pre>
                 """,
                     split_key="\n".join(
                         ['"%s"' % line for line in
@@ -153,7 +153,7 @@ class ArrayFieldWidget(Select2TagWidget):
         values = super().value_from_datadict(data, files, name)
         return ",".join(values)
 
-    def optgroups(self, name: str, value: Sequence[str], attrs: Optional[Dict[str, str]] = None) -> \
+    def optgroups(self, name: str, value: Sequence[str], attrs: Dict[str, str] = None) -> \
             List[Tuple[Optional[str], List[Dict[str, str]], int]]:
         if value is not None and value:
             values = value[0].split(',') if value[0] else []
@@ -169,3 +169,44 @@ class MailingListForm(forms.ModelForm):
         model = MailingList
         widgets = {'addresses': ArrayFieldWidget(attrs={"style": "width: 750px"})}
         fields = forms.models.ALL_FIELDS
+
+
+class EmailAgentAuthTokenCreationForm(forms.ModelForm):
+    raw_token: Optional[str]
+
+    class Meta:
+        model = EmailAgentAuthToken
+        fields = ("creator",)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.raw_token = None
+
+    def save(self, commit: bool = True) -> EmailAgentAuthToken:
+        if not commit:
+            self.instance.creator = self.cleaned_data["creator"]
+            return self.instance
+
+        token, raw_token = EmailAgentAuthToken.objects.issue_token(self.cleaned_data["creator"])
+        self.instance = token
+        self.raw_token = raw_token
+        return token
+
+
+class EmailAliasAdminForm(forms.ModelForm):
+    class Meta:
+        model = EmailAlias
+        fields = forms.models.ALL_FIELDS
+        help_texts = {
+            "user": "Leave both user and mailing list empty to create a reserved alias: it claims a namespace "
+                    "(e.g. ci@ for ci-*@ sub-users) without an owner or a mailbox. Reserved aliases always block "
+                    "email.",
+        }
+
+    def clean(self) -> Dict[str, Any]:
+        cleaned_data = cast(Dict[str, Any], super().clean())
+        if cleaned_data.get("user") is None and cleaned_data.get("forward_to") is None:
+            # reserved aliases always block email
+            cleaned_data["blacklisted"] = True
+            self.instance.blacklisted = True
+        return cleaned_data

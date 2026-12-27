@@ -6,7 +6,6 @@ from django.contrib.auth import hashers
 from django.core.exceptions import ValidationError
 from django.http import HttpRequest
 from django.utils.translation import gettext_lazy as _
-from django_stubs_ext import StrOrPromise
 
 from mailauth.models import Domain, EmailAlias, MNUser, MNServiceUser
 # noinspection PyUnresolvedReferences
@@ -84,9 +83,7 @@ class UnixCryptCompatibleSHA256Hasher(hashers.BasePasswordHasher):
         """
         return sha256_crypt.encrypt(password, salt=salt, rounds=UnixCryptCompatibleSHA256Hasher.rounds)
 
-    # the ignore[override] should be removed once https://github.com/typeddjango/django-stubs/pull/2742
-    # is merged and released, as the signature of this method is correct
-    def safe_summary(self, encoded: str) -> Dict[StrOrPromise, str]:  # type: ignore[override]
+    def safe_summary(self, encoded: str) -> Dict[str, str]:
         """
         Returns a summary of safe values
 
@@ -122,18 +119,18 @@ class UnixCryptCompatibleSHA256Hasher(hashers.BasePasswordHasher):
 
 
 class MNUserAuthenticationBackend(object):
-    def authenticate(self, request: HttpRequest, username: Optional[str]=None,
-                     password: Optional[str]=None) -> Optional[MNUser]:
+    def authenticate(self, request: HttpRequest, username: str=None, password: str=None) -> Optional[MNUser]:
         # the argument names must be 'username' and 'password' because the authenticator interface is tightly coupled
         # to the parameter names between login forms and authenticators
 
-        if username is None:
+        if username is None or password is None:
             return None
 
+        user = None  # type: Optional[MNUser]
         tocheck_password = None  # type: Optional[str]
         if "@" not in username or username.count("@") > 1:
             try:
-                service_user = MNServiceUser.objects.get(username=username)
+                service_user = MNServiceUser.objects.select_related("user").get(username=username)
             except (MNServiceUser.DoesNotExist, ValidationError):
                 try:
                     user = MNUser.objects.get(identifier=username)
@@ -142,16 +139,12 @@ class MNUserAuthenticationBackend(object):
                     return None
 
                 # if the user is a staff user, they may also log in using their identifier
-                if user.is_staff:
-                    _log.debug("User %s is staff, allowing identifier login", username)
-                    if hashers.check_password(password, user.password):
-                        _log.debug("User %s logged in with correct password", username)
-                        return user
-                    else:
-                        _log.debug("Incorrect password for user %s (%s)", username, user.password)
-                else:
+                if not user.is_staff:
                     _log.debug("Must provide an email address. %s is not an email address", username)
                     return None
+
+                _log.debug("User %s is staff, allowing identifier login", username)
+                tocheck_password = user.password
             else:
                 # It's a valid MNServiceUser
                 _log.debug("Logging in service user %s as %s", service_user.username, service_user.user.identifier)
@@ -166,23 +159,32 @@ class MNUserAuthenticationBackend(object):
                 return None
 
             try:
-                # Below is for strict type checking as `user` cannot be None
-                _user = EmailAlias.objects.get(mailprefix__istartswith=mailprefix, domain__name=domain).user
-                if _user is None:
-                    return None
-                user = _user
+                alias = EmailAlias.objects.select_related("user").get(mailprefix__iexact=mailprefix,
+                                                                      domain__name=domain)
             except EmailAlias.DoesNotExist:
                 return None
-            else:
-                tocheck_password = user.password
 
-        if tocheck_password is not None and hashers.check_password(password, tocheck_password):
-            return user
-        else:
+            if alias.user is None:
+                _log.debug("Alias %s does not belong to a user", username)
+                return None
+
+            user = alias.user
+            tocheck_password = user.password
+
+        if user is None or tocheck_password is None or not hashers.check_password(password, tocheck_password):
+            _log.debug("Incorrect password for %s", username)
             return None
+
+        if not user.is_login_allowed:
+            _log.debug("User %s (or its namespace owner) is deactivated", user.identifier)
+            return None
+
+        return user
 
     def get_user(self, user_id: str) -> Optional[MNUser]:
         try:
-            return MNUser.objects.get(uuid=user_id)
+            user = MNUser.objects.select_related("namespace_alias__user").get(uuid=user_id)
         except MNUser.DoesNotExist:
             return None
+        # end existing sessions of deactivated users and of sub-users of deactivated owners
+        return user if user.is_login_allowed else None

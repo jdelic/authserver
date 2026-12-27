@@ -1,6 +1,6 @@
 import sys
 from argparse import _SubParsersAction
-from typing import Type, Any, Optional, TypeVar
+from typing import Type, Any, Optional
 
 from django.core.management.base import BaseCommand, CommandParser
 from django.db.models.query_utils import Q
@@ -11,21 +11,18 @@ from mailauth.models import MNGroup, Domain
 from mailauth.models import MNUser
 
 
-_CPT = TypeVar("_CPT", bound=CommandParser)
-
-
 class Command(BaseCommand):
-    def _add_permission_subparsers(self, subparser: _SubParsersAction[_CPT], parser_class: Type[_CPT]) -> None:
+    def _add_permission_subparsers(self, subparser: _SubParsersAction, parser_class: Type[CommandParser]) -> None:
         group_parser = subparser.add_parser("group", help="Manage group permissions (unimplemented)")
         group_sp = group_parser.add_subparsers(title="Manage group permissions (unimplemented)",
                                                parser_class=parser_class,
-                                               dest="accesssubcmd")
+                                               dest="accesssubcmd")  # type: _SubParsersAction
         user_parser = subparser.add_parser("user", help="Manage user permissions (unimplemented)")
         user_sp = user_parser.add_subparsers(title="Manage user permissions (unimplemented)",
                                              parser_class=parser_class,
-                                             dest="accesssubcmd")
+                                             dest="accesssubcmd")  # type: _SubParsersAction
 
-        def create_allow_deny_cmds(localsubparser: _SubParsersAction[_CPT], entity_name: str) -> None:
+        def create_allow_deny_cmds(localsubparser: _SubParsersAction, entity_name: str) -> None:
             allow_p = localsubparser.add_parser("allow", help="Give a %s access" % entity_name)
             allow_p.add_argument("--name", dest="name", default=None,
                                  help="Find %s by name." % entity_name)
@@ -46,13 +43,13 @@ class Command(BaseCommand):
             dest='type',
             title="subcommands",
             parser_class=SubCommandParser
-        )
+        )  # type: _SubParsersAction
 
         registry_parser = subparsers.add_parser("registry", help="Manage Docker registries")
         repo_parser = subparsers.add_parser("repo", help="Manage Docker repositories in a registry (unimplemented)")
 
         reg_subparser = registry_parser.add_subparsers(title="Registry management", parser_class=SubCommandParser,
-                                                       dest="subcommand")
+                                                       dest="subcommand")  # type: _SubParsersAction
         reg_add_parser = reg_subparser.add_parser("create", help="Add a Docker Registry")
 
         reg_add_parser.add_argument("--client-id", dest="client_id", required=True,
@@ -78,7 +75,7 @@ class Command(BaseCommand):
                                        help="Delete the registry with this name.")
         reg_remove_parser.add_argument("--client-id", dest="client_id", default=None,
                                        help="Delete the registry with this client_id.")
-        reg_remove_parser.add_argument("--force", dest="force", action="store_true", default=False,
+        reg_remove_parser.add_argument("-y", "--yes", dest="approved", action="store_true", default=False,
                                        help="Do not ask for confirmation.")
 
         reg_list_parser = reg_subparser.add_parser("list", help="List Docker registries")
@@ -110,7 +107,7 @@ class Command(BaseCommand):
         else:
             self.stdout.write("No Docker registries have been setup for Docker Token Auth. (0 found)")
 
-    def _show_registry(self, name: Optional[str] = None, client_id: Optional[str] = None, allow_partial: bool = False,
+    def _show_registry(self, name: str = None, client_id: str = None, allow_partial: bool = False,
                        case_insensitive: bool = False, allow_multiple: bool = False,
                        output_private_key: bool = False) -> None:
         name_query = "name__"
@@ -197,7 +194,7 @@ class Command(BaseCommand):
 
         self.stderr.write(self.style.SUCCESS("Created Docker registry %s (client id=%s)" % (name, client_id)))
 
-    def _ask_confirmation(self, question: str, default: Optional[bool]=None) -> bool:
+    def _ask_confirmation(self, question: str, default: bool=None) -> bool:
         result = input("%s " % question)
         if not result and default is not None:
             return default
@@ -205,7 +202,7 @@ class Command(BaseCommand):
             result = input("Please answer yes or no: ")
         return result[0].lower() == "y"
 
-    def _remove_registry(self, name: Optional[str]=None, client_id: Optional[str]=None, force: bool=False) -> None:
+    def _remove_registry(self, name: Optional[str]=None, client_id: Optional[str]=None, approved: bool=False) -> None:
         query = Q()
         if name:
             query |= Q(name__exact=name)
@@ -222,7 +219,7 @@ class Command(BaseCommand):
         else:
             self.stdout.write("\nRegistry-----------\nName:      %s\nClient id: %s\n\n" %
                               (registry[0].name, registry[0].client_id))
-            if force or self._ask_confirmation("Really delete the above registry? [yN]", default=False):
+            if approved or self._ask_confirmation("Really delete the above registry? [yN]", default=False):
                 regname = registry[0].name
                 registry.delete()
                 self.stderr.write(self.style.SUCCESS("Removed docker registry \"%s\"." % regname))
@@ -250,10 +247,10 @@ class Command(BaseCommand):
                                       unauthenticated_pull=options["unauthenticated_pull"],
                                       unauthenticated_push=options["unauthenticated_push"])
             elif options["subcommand"] == "remove":
-                if "name" not in options and "client_id" not in options:
+                if not options["name"] and not options["client_id"]:
                     self.stderr.write("You have to provide at least ONE of --name or --client-id or both.")
                     sys.exit(1)
-                self._remove_registry(options["name"], options["client_id"], options["force"])
+                self._remove_registry(options["name"], options["client_id"], options["approved"])
             if "accesssubcmd" in options:
                 if options["accesssubcmd"] == "user":
                     pass
