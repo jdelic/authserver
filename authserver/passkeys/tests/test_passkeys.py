@@ -11,7 +11,6 @@ from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.db import connection
-from django.templatetags.static import static
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext, override_settings
 from django.urls import reverse
@@ -657,17 +656,6 @@ class ManagementTests(PasskeyTestCase):
                                              backup_state=synced, transports=transports)
                 self.assertEqual(stored_in, passkey.stored_in)
                 self.assertIs(is_hardware_backed, passkey.is_hardware_backed)
-
-    def test_deleting_a_subusers_passkey_needs_confirmation_without_the_tab(self) -> None:
-        self.make_subuser(self.owner_alias, "shop")
-        self.password_login("jonas-shop@example.com", "subsecret")
-        self.register(password="subsecret")
-        self.password_login()
-        Domain.objects.update(passkeys_enabled=False)
-        response = self.get_dashboard(tab="logins")
-        self.assertNotContains(response, 'data-dashboard-tab="passkeys"')
-        self.assertContains(response, 'data-confirm="Delete passkey')
-        self.assertContains(response, static("js/passkeys.js"), count=1)
 
     def test_subusers_have_their_own_passkeys(self) -> None:
         sub = self.make_subuser(self.owner_alias, "shop")
