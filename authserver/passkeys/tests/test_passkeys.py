@@ -1,4 +1,5 @@
 import json
+import time
 from http.cookies import SimpleCookie
 from io import StringIO
 from typing import Any, Dict, List, Optional, cast
@@ -10,6 +11,7 @@ from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.db import connection
+from django.templatetags.static import static
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext, override_settings
 from django.urls import reverse
@@ -442,9 +444,11 @@ class LoginTests(PasskeyTestCase):
         self.assertNotContains(response, "passkey")
 
     def test_login_options_are_rate_limited(self) -> None:
-        for _ in range(30):
-            self.assertEqual(200, self.post("passkey-login-options", {}).status_code)
-        self.assertEqual(429, self.post("passkey-login-options", {}).status_code)
+        # the limit starts over every minute, so stop the clock
+        with patch("time.time", return_value=time.time()):
+            for _ in range(30):
+                self.assertEqual(200, self.post("passkey-login-options", {}).status_code)
+            self.assertEqual(429, self.post("passkey-login-options", {}).status_code)
 
     def test_requires_csrf_token(self) -> None:
         client = self.client_class(enforce_csrf_checks=True)
@@ -663,7 +667,7 @@ class ManagementTests(PasskeyTestCase):
         response = self.get_dashboard(tab="logins")
         self.assertNotContains(response, 'data-dashboard-tab="passkeys"')
         self.assertContains(response, 'data-confirm="Delete passkey')
-        self.assertContains(response, "js/passkeys.js", count=1)
+        self.assertContains(response, static("js/passkeys.js"), count=1)
 
     def test_subusers_have_their_own_passkeys(self) -> None:
         sub = self.make_subuser(self.owner_alias, "shop")
