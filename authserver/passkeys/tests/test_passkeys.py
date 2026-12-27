@@ -605,7 +605,6 @@ class ManagementTests(PasskeyTestCase):
         response = self.get_dashboard(host="example.org")
         self.assertEqual(["example.org", "a.example.org"], [d["rp_id"] for d in response.context["passkey_domains"]])
         self.assertContains(response, "data-passkey-row", count=2)
-        self.assertContains(response, "isn't synced to other devices")
 
         # without passkeys for this host, existing ones can still be managed, but not added
         Domain.objects.update(passkeys_enabled=False)
@@ -629,17 +628,18 @@ class ManagementTests(PasskeyTestCase):
                 self.get_dashboard()
             self.assertEqual(1, sum('FROM "passkeys_webauthncredential"' in q["sql"] for q in queries))
 
-    def test_shows_whether_a_passkey_is_synced(self) -> None:
+    def test_suggests_a_second_passkey_unless_the_only_one_is_synced(self) -> None:
         self.password_login()
         passkey = self.register(SoftAuthenticator(f"https://{HOST}", synced=True))
-        response = self.get_dashboard()
-        self.assertContains(response, "Password manager, synced")
-        self.assertNotContains(response, "isn't synced to other devices")
+        self.assertFalse(self.get_dashboard().context["passkey_suggest_second"])
 
-        WebAuthnCredential.objects.filter(pk=passkey.pk).update(backup_state=False)
-        response = self.get_dashboard()
-        self.assertContains(response, "Password manager, not synced yet")
-        self.assertContains(response, "isn't synced to other devices")
+        passkey.backup_state = False
+        passkey.save()
+        self.assertEqual("Password manager, not synced yet", passkey.stored_in)
+        self.assertTrue(self.get_dashboard().context["passkey_suggest_second"])
+
+        self.register()
+        self.assertFalse(self.get_dashboard().context["passkey_suggest_second"])
 
     def test_shows_where_a_passkey_is_stored(self) -> None:
         bitwarden, windows_hello, windows_hello_software, unknown = [

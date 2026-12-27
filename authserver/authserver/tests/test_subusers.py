@@ -134,7 +134,7 @@ class SubUserSelfServiceTests(NamespaceFixtureMixin, TestCase):
         svc = models.MNServiceUser.objects.create(user=sub, username="svc-failsafe")
 
         response = self.client.get(reverse("selfservice-subuser-password", args=[sub.pk]))
-        self.assertContains(response, "Create a new password?")
+        self.assertEqual(200, response.status_code)
         self.assertEqual(sub, authenticate(username="jonas-failsafe@example.com", password="subsecret"))
         response = self.client.post(reverse("selfservice-subuser-password", args=[sub.pk]))
         self.assertEqual(200, response.status_code)

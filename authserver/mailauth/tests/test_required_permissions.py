@@ -43,7 +43,7 @@ class RequiredPermissionTests(TestCase):
         return self.client.get(reverse("oauth2_provider:authorize"), {**self.params, **params}, secure=True)
 
     def assertBlocked(self, **params: str) -> None:
-        self.assertContains(self.authorize(**params), "You cannot authorize this application.")
+        self.assertTemplateUsed(self.authorize(**params), "oauth2_provider/unauthorized.html")
         response = self.authorize(prompt="none", scope="openid profile", **params)
         self.assertEqual(302, response.status_code)
         self.assertEqual(["access_denied"], parse_qs(urlsplit(response.headers["Location"]).query)["error"])
@@ -61,7 +61,7 @@ class RequiredPermissionTests(TestCase):
         self.assertFalse(Grant.objects.exists())
 
         self.user.app_permissions.add(self.permission)
-        self.assertContains(self.authorize(), "Authorize client?")
+        self.assertTemplateUsed(self.authorize(), "oauth2_provider/authorize.html")
         self.assertGetsCode(self.client.post(reverse("oauth2_provider:authorize"), {**self.params, "allow": "true"},
                                              secure=True))
 

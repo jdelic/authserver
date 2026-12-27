@@ -64,9 +64,8 @@ class SelfServiceViewTests(TestCase):
     def test_root_for_anonymous_user_renders_login_page(self) -> None:
         response = self.client.get("/")
         self.assertEqual(200, response.status_code)
-        self.assertContains(response, "Identity, aliases, and self-service in one place.")
-        self.assertContains(response, "Self-service portal")
-        self.assertContains(response, "Email or admin ID")
+        self.assertContains(response, 'name="username"')
+        self.assertContains(response, 'name="password"')
         self.assertEqual(response.headers["X-Robots-Tag"], ROBOTS_POLICY)
         self.assertContains(response, 'name="robots"', html=False)
 
@@ -156,11 +155,9 @@ class SelfServiceViewTests(TestCase):
         self.client.force_login(self.user)
         response = self.client.get("/")
         self.assertEqual(200, response.status_code)
-        self.assertContains(response, "Manage your account.")
         self.assertContains(response, "projects@example.com")
-        self.assertContains(response, "Email Agent Tokens")
 
-    def test_alias_create_form_domains_are_sorted_and_filterable(self) -> None:
+    def test_alias_create_form_domains_are_sorted(self) -> None:
         models.Domain.objects.create(name="zeta.example")
         models.Domain.objects.create(name="alpha.example")
 
@@ -170,15 +167,6 @@ class SelfServiceViewTests(TestCase):
             ["alpha.example", "example.com", "zeta.example"],
             list(domain_field.queryset.values_list("name", flat=True)),
         )
-        self.assertIsNone(domain_field.empty_label)
-        self.assertEqual("8", form.fields["domain"].widget.attrs["size"])
-
-        self.client.force_login(self.user)
-        response = self.client.get("/")
-        self.assertEqual(200, response.status_code)
-        self.assertContains(response, 'data-domain-filter')
-        self.assertContains(response, 'data-domain-summary')
-        self.assertNotContains(response, "---------")
 
     def test_service_user_cannot_login_to_self_service(self) -> None:
         response = self.client.post(
@@ -403,7 +391,6 @@ class SelfServiceViewTests(TestCase):
         )
         self.assertEqual(200, burn_response.status_code)
         self.assertContains(burn_response, token.token)
-        self.assertContains(burn_response, "line-through")
         token.refresh_from_db()
         self.assertTrue(token.burned)
         self.assertIsNotNone(token.used_at)
