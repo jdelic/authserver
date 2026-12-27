@@ -4,7 +4,6 @@ import socket
 from email import policy
 
 from email._policybase import Policy, compat32
-from email.header import Header
 from email.message import Message, _formatparam, SEMISPACE  # type: ignore
 
 
