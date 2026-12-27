@@ -831,7 +831,7 @@ class IdentityClaimsTests(NamespaceFixtureMixin, TestCase):
 
         request = mock.Mock(user=self.owner)
         request.client.domain = self.domain
-        claims = ClientPermissionValidator().get_additional_claims(request)  # type: Dict[str, Any]
+        claims: Dict[str, Any] = ClientPermissionValidator().get_additional_claims(request)
         self.assertEqual(3605, claims.pop("exp") - claims.pop("nbf"))
         self.assertEqual({"perm.direct", "perm.group"}, set(claims.pop("scopes")))
         self.assertEqual({
