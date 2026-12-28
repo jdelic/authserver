@@ -234,11 +234,11 @@ class RegistrationTests(PasskeyTestCase):
             credential = authenticator.register(self.registration_options().json())
             self.assertEqual(400, self.post("passkey-register-verify", {"credential": credential}).status_code)
 
-        invalid = [
+        invalid: List[Any] = [
             None, "x", [], {"id": 1},
             {"id": "a", "rawId": "a", "type": "public-key",
              "response": {"clientDataJSON": "a", "attestationObject": "a"}},
-        ]  # type: List[Any]
+        ]
         for credential in invalid:
             with self.subTest(credential=credential):
                 self.registration_options()

@@ -815,7 +815,8 @@ class SubUserMixin(SelfServiceAccessMixin):
             namespace_alias__user=request.user,
         )
 
-    def render_password(self, request: AuthenticatedHttpRequest, subuser: MNUser, password: str, created: bool) -> HttpResponse:
+    def render_password(self, request: AuthenticatedHttpRequest, subuser: MNUser, password: str,
+                        created: bool) -> HttpResponse:
         response = render(request, "selfservice/subuser_password.html", {
             "subuser": subuser,
             "password": password,

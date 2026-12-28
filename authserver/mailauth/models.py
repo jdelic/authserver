@@ -102,7 +102,7 @@ class DomainManager(Manager['Domain']):
         domain = max(candidates, key=lambda d: len(d.name), default=None)
         if domain is None:
             raise Domain.DoesNotExist()
-        return domain
+        return cast(Domain, domain)
 
 
 class Domain(models.Model):  # type: ignore[django-manager-missing]

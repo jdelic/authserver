@@ -1,3 +1,4 @@
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from django.test import TestCase
@@ -16,7 +17,7 @@ class DomainAdminTests(TestCase):
         self.client.force_login(self.admin_user)
 
     def test_generate_jwt_key_from_add_popup_preserves_popup_query(self) -> None:
-        response = self.client.post(
+        response: Any = self.client.post(
             reverse("admin:mailauth_domain_add") + "?_popup=1&_to_field=id",
             {
                 "name": "example.com",
@@ -31,15 +32,15 @@ class DomainAdminTests(TestCase):
         self.assertTrue(domain.jwtkey.startswith("-----BEGIN RSA PRIVATE KEY"))
         self.assertEqual(
             reverse("admin:mailauth_domain_change", args=[domain.pk]),
-            urlsplit(response.headers["Location"]).path,
+            urlsplit(response.url).path,
         )
-        self.assertEqual({"1"}, set(parse_qs(urlsplit(response.headers["Location"]).query)["_popup"]))
-        self.assertEqual({"id"}, set(parse_qs(urlsplit(response.headers["Location"]).query)["_to_field"]))
+        self.assertEqual({"1"}, set(parse_qs(urlsplit(response.url).query)["_popup"]))
+        self.assertEqual({"id"}, set(parse_qs(urlsplit(response.url).query)["_to_field"]))
 
     def test_generate_jwt_key_from_change_popup_preserves_popup_query(self) -> None:
         domain = models.Domain.objects.create(name="example.com")
 
-        response = self.client.post(
+        response: Any = self.client.post(
             reverse("admin:mailauth_domain_change", args=[domain.pk]) + "?_popup=1&_to_field=id",
             {
                 "name": domain.name,
@@ -55,7 +56,7 @@ class DomainAdminTests(TestCase):
         self.assertTrue(domain.jwtkey.startswith("-----BEGIN RSA PRIVATE KEY"))
         self.assertEqual(
             reverse("admin:mailauth_domain_change", args=[domain.pk]),
-            urlsplit(response.headers["Location"]).path,
+            urlsplit(response.url).path,
         )
-        self.assertEqual({"1"}, set(parse_qs(urlsplit(response.headers["Location"]).query)["_popup"]))
-        self.assertEqual({"id"}, set(parse_qs(urlsplit(response.headers["Location"]).query)["_to_field"]))
+        self.assertEqual({"1"}, set(parse_qs(urlsplit(response.url).query)["_popup"]))
+        self.assertEqual({"id"}, set(parse_qs(urlsplit(response.url).query)["_to_field"]))
