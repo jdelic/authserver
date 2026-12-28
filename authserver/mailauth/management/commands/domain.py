@@ -184,10 +184,10 @@ class Command(BaseCommand):
     def _list(self, domainname: str, include_parent_domain: bool = False, format: str = "list", **kwargs: Any) -> None:
         if domainname and include_parent_domain:
             try:
-                dom = Domain.objects.find_parent_domain(domainname)  # type: Optional[Domain]
+                dom: Optional[Domain] = Domain.objects.find_parent_domain(domainname)
             except Domain.DoesNotExist:
                 dom = None
-            qs = [dom] if dom is not None else []  # type: Union[QuerySet, List[Domain]]
+            qs: Union[QuerySet, List[Domain]] = [dom] if dom is not None else []
         elif domainname and not include_parent_domain:
             qs = Domain.objects.filter(name__iexact=domainname)
         else:
@@ -199,11 +199,11 @@ class Command(BaseCommand):
                 require_jwt_subdomains: bool = False, **kwargs: Any) -> None:
         if contains and include_parent_domain:
             try:
-                dom = Domain.objects.find_parent_domain(
-                    contains, require_jwt_subdomains_set=require_jwt_subdomains)  # type: Optional[Domain]
+                dom: Optional[Domain] = Domain.objects.find_parent_domain(
+                    contains, require_jwt_subdomains_set=require_jwt_subdomains)
             except Domain.DoesNotExist:
                 dom = None
-            qs = [dom] if dom is not None else []  # type: Union[QuerySet, List[Domain]]
+            qs: Union[QuerySet, List[Domain]] = [dom] if dom is not None else []
         elif contains and not include_parent_domain:
             qs = Domain.objects.filter(name__icontains=contains, jwt_subdomains=require_jwt_subdomains)
         else:
@@ -217,11 +217,11 @@ class Command(BaseCommand):
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(**kwargs)
 
-        subparsers = parser.add_subparsers(
+        subparsers: argparse._SubParsersAction = parser.add_subparsers(
             dest='scmd',
             title="subcommands",
             parser_class=SubCommandParser
-        )  # type: argparse._SubParsersAction
+        )
 
         domain_create = subparsers.add_parser("create", help="Create domain entries")
         domain_create.add_argument("--jwt-allow-subdomain-signing", dest="jwt_allow_subdomain_signing",

@@ -60,8 +60,8 @@ class DockerAuthView(JWTViewHelperMixin, View):
         # describes the "kid" field required by Docker. The JWK implementation provided
         # by jwcrypto doesn't seem to work.
         # https://umbrella.cisco.com/blog/blog/2016/02/23/implementing-oauth-for-registry-v2/
-        _x = []  # type: List[str]
-        jwtobj = {
+        _x: List[str] = []
+        jwtobj: Dict[str, Union[str, int, List[Dict[str, Union[str, List[str]]]]]] = {
             'exp': int((rightnow + datetime.timedelta(minutes=2)).timestamp()),
             'nbf': int((rightnow - datetime.timedelta(seconds=1)).timestamp()),
             'iat': int(rightnow.timestamp()),
@@ -75,7 +75,7 @@ class DockerAuthView(JWTViewHelperMixin, View):
                                 (["pull"] if perms.pull else []) +
                                 (["login"] if perms.type == "login" else [])
             }]
-        }  # type: Dict[str, Union[str, int, List[Dict[str, Union[str, List[str]]]]]]
+        }
         return jwtobj
 
     def _make_refresh_token(self, request: HttpRequest, tokenreq: _TokenRequest,
@@ -198,7 +198,7 @@ class DockerAuthView(JWTViewHelperMixin, View):
                 return HttpResponseBadRequest("Can't issue access token without valid scope (scope=%s)", tr.scope)
 
             try:
-                client = DockerRegistry.objects.get(client_id=tr.service)  # type: DockerRegistry
+                client: DockerRegistry = DockerRegistry.objects.get(client_id=tr.service)
             except DockerRegistry.DoesNotExist:
                 return HttpResponseNotFound("No such registry/client from refresh token(%s)" % str(tr))
 

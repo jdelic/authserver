@@ -38,7 +38,7 @@ class DKIMSignerServer(SaneSMTPServer):
 
         data = self.add_received_header(peer, helo_name, data)
 
-        dom = None  # type: Optional[Domain]
+        dom: Optional[Domain] = None
 
         # mailfrom may be <> or <@> for bounces
         if "@" in mailfrom:
@@ -115,7 +115,7 @@ def run(_args: argparse.Namespace) -> None:
             "output_port": 10035
         })
 
-    controllers = []  # type: List[Controller]
+    controllers: List[Controller] = []
     for nm in network_mapping:
         _log.info("Listening on %s:%d and relaying to %s:%d",
                   nm["input_ip"], nm["input_port"], nm["output_ip"], nm["output_port"])

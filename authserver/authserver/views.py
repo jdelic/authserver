@@ -106,7 +106,7 @@ class JWTPublicKeyView(View):
             crt_subject = x509.Name([
                 x509.NameAttribute(NameOID.COMMON_NAME, subj)
             ])
-            cert = x509.CertificateBuilder()\
+            cert: Certificate = x509.CertificateBuilder()\
                 .subject_name(crt_subject)\
                 .issuer_name(crt_subject)\
                 .public_key(key.key.public_key())\
@@ -125,7 +125,7 @@ class JWTPublicKeyView(View):
                                   encipher_only=False, decipher_only=False),
                     critical=False
                 )\
-                .sign(key.key, algorithm=hashes.SHA256(), backend=default_backend())  # type: Certificate
+                .sign(key.key, algorithm=hashes.SHA256(), backend=default_backend())
             resp = {
                 "cert": cert.public_bytes(encoding=serialization.Encoding.PEM).decode("utf-8").split("\n")
             }

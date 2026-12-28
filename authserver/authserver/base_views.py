@@ -11,7 +11,7 @@ import authserver
 
 
 def health(request: HttpRequest) -> HttpResponse:
-    c = connection.cursor()  # type: CursorWrapper
+    c: CursorWrapper = connection.cursor()
     try:
         c.execute("SELECT 1")
         res = c.fetchone()

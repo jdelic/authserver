@@ -59,7 +59,7 @@ class PretendHasherPasswordField(models.CharField[str, str]):
 class DomainManager(Manager['Domain']):
     def find_parent_domain(self, fqdn: str, require_jwt_subdomains_set: bool = True,
                            require_jwt_key: bool = False) -> 'Domain':
-        req_domain = None  # type: Optional[Domain]
+        req_domain: Optional[Domain] = None
 
         # results in ['sub.example.com', 'example.com', 'com']
         parts = fqdn.split(".")
@@ -597,7 +597,7 @@ class MNUser(base_user.AbstractBaseUser, PasswordMaskMixin,  # type: ignore[djan
         super().clean()
         from mailauth import namespaces
 
-        errors = {}  # type: Dict[str, List[str]]
+        errors: Dict[str, List[str]] = {}
 
         def add_error(field: str, message: str) -> None:
             errors.setdefault(field, []).append(message)

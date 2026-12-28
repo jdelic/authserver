@@ -22,11 +22,11 @@ class Command(BaseCommand):
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(**kwargs)
 
-        subparsers = parser.add_subparsers(
+        subparsers: argparse._SubParsersAction = parser.add_subparsers(
             dest='scmd',
             title="subcommands",
             parser_class=SubCommandParser
-        )  # type: argparse._SubParsersAction
+        )
 
         create_sp = subparsers.add_parser("create", help="Create application permissions")
         create_sp.add_argument("--name", dest="name", required=True,
@@ -47,11 +47,11 @@ class Command(BaseCommand):
                                help="The permission name to be removed")
 
         grant_menu = subparsers.add_parser("grant", help="Grant application permission to an user or group")
-        sps_grant = grant_menu.add_subparsers(
+        sps_grant: argparse._SubParsersAction = grant_menu.add_subparsers(
             dest='gcmd',
             title='grantcommands',
             parser_class=SubCommandParser
-        )  # type: argparse._SubParsersAction
+        )
         grant_usp = sps_grant.add_parser("user", help="Grant application permission to an user")
         grant_usp.add_argument("userid",
                                help="The user identifier or name to add the permission to")
@@ -69,11 +69,11 @@ class Command(BaseCommand):
                                help="Group IDs or names to add the user into")
 
         revoke_menu = subparsers.add_parser("revoke", help="Revoke application permission from an user or group")
-        sps_revoke = revoke_menu.add_subparsers(
+        sps_revoke: argparse._SubParsersAction = revoke_menu.add_subparsers(
             dest='rcmd',
             title='revokecommands',
             parser_class=SubCommandParser
-        )  # type: argparse._SubParsersAction
+        )
         revoke_usp = sps_revoke.add_parser("user", help="Revoke application permission from an user")
         revoke_usp.add_argument("--all", dest="revoke_all", action="store_true",
                                 help="Revoke all permissions from an user")
@@ -111,11 +111,11 @@ class Command(BaseCommand):
 
         show_menu = subparsers.add_parser("show", help="Show permissions for users, groups or required permissions for "
                                                        "applications")
-        sps_show = show_menu.add_subparsers(
+        sps_show: argparse._SubParsersAction = show_menu.add_subparsers(
             dest='showcmd',
             title='showcommands',
             parser_class=SubCommandParser
-        )  # type: argparse._SubParsersAction
+        )
         show_usp = sps_show.add_parser("user", help="Show permissions for an user")
         show_usp.add_argument("--format", dest="format", choices=["json", "table"], default="table",
                               help="The output format for the results")
@@ -137,10 +137,10 @@ class Command(BaseCommand):
     def _create(self, name: str, permission: str, **kwargs: Any) -> None:
         # permission create --name=xyz permission
         try:
-            scobj = models.MNApplicationPermission.objects.create(
+            scobj: models.MNApplicationPermission = models.MNApplicationPermission.objects.create(
                 name=name,
                 permission_name=permission,
-            )  # type: models.MNApplicationPermission
+            )
         except DatabaseError as e:
             self.stderr.write("Error while creating application permission: %s\n" % str(e))
             sys.exit(1)
@@ -378,7 +378,7 @@ class Command(BaseCommand):
     def _revoke_from_user(self, userid: str, revoke_all: bool = False, perms: Optional[List[str]] = None,
                           **kwargs: Any) -> None:
         user = cast(models.MNUser, self._get_user(userid))
-        revoked = set()  # type: Set[str]
+        revoked: Set[str] = set()
         permissions_missing = False
 
         if not perms and not revoke_all:
@@ -410,7 +410,7 @@ class Command(BaseCommand):
 
     def _grant_to_group(self, groupid: str, perms: List[str], **kwargs: Any) -> None:
         group = cast(models.MNGroup, self._get_group(groupid))
-        added = set()  # type: Set[str]
+        added: Set[str] = set()
         permissions_missing = False
 
         with transaction.atomic():
@@ -433,7 +433,7 @@ class Command(BaseCommand):
     def _revoke_from_group(self, groupid: str, revoke_all: bool = False, perms: Optional[List[str]] = None,
                            **kwargs: Any) -> None:
         group = cast(models.MNGroup, self._get_group(groupid))
-        revoked = set()  # type: Set[str]
+        revoked: Set[str] = set()
         permissions_missing = False
 
         if not perms and not revoke_all:
@@ -466,7 +466,7 @@ class Command(BaseCommand):
     def _revoke_membership(self, userid: str, revoke_all: bool = False, groups: Optional[List[str]] = None,
                            **kwargs: Any) -> None:
         user = cast(models.MNUser, self._get_user(userid))
-        revoked = set()  # type: Set[str]
+        revoked: Set[str] = set()
 
         if not groups and not revoke_all:
             sys.stderr.write("No memberships to revoke and flag --all not set. Nothing to do.")

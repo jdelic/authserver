@@ -20,11 +20,11 @@ class Command(BaseCommand):
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(**kwargs)
 
-        subparsers = parser.add_subparsers(
+        subparsers: argparse._SubParsersAction = parser.add_subparsers(
             dest='scmd',
             title="subcommands",
             parser_class=SubCommandParser
-        )  # type: argparse._SubParsersAction
+        )
 
         create_sp = subparsers.add_parser("create", help="Create user groups")
         create_sp.add_argument("groupname", help="The name of the group to create")

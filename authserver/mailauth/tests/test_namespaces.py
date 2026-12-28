@@ -577,7 +577,7 @@ class AdminTests(NamespaceFixtureMixin, TestCase):
         response = self.client.get(url)
         self.assertEqual(200, response.status_code)
         form = response.context["adminform"].form
-        data = {}  # type: Dict[str, Any]
+        data: Dict[str, Any] = {}
         for name, field in form.fields.items():
             value = form.initial.get(name, field.initial)
             if value is None or name in ("password", "last_login"):

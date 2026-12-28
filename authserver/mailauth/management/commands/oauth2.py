@@ -24,11 +24,11 @@ class Command(BaseCommand):
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(**kwargs)
 
-        subparsers = parser.add_subparsers(
+        subparsers: _SubParsersAction = parser.add_subparsers(
             dest='scmd',
             title="subcommands",
             parser_class=SubCommandParser
-        )  # type: _SubParsersAction
+        )
 
         create_sp = subparsers.add_parser("create", help="Create OAuth2 clients")
         _add_publishing_args(create_sp)

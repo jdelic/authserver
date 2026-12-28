@@ -45,7 +45,7 @@ class SoftAuthenticator:
         self.credential_id = secrets.token_bytes(32)
         self.rp_id = ""
         self.user_handle = b""
-        self.key = self._create_key()  # type: Any
+        self.key: Any = self._create_key()
 
     def _create_key(self) -> Any:
         if self.algorithm.startswith("ML-DSA"):
@@ -62,7 +62,7 @@ class SoftAuthenticator:
 
     def get_public_key(self) -> bytes:
         public_key = self.key.public_key()
-        cose = {3: self.cose_id}  # type: Dict[int, Any]
+        cose: Dict[int, Any] = {3: self.cose_id}
         if self.algorithm.startswith("ML-DSA"):
             cose.update({1: 7, -1: public_key.public_bytes_raw()})
         elif self.algorithm == "EdDSA":

@@ -58,7 +58,7 @@ class Command(BaseCommand):
     def _check(self) -> None:
         from mailauth.models import EmailAlias, MNUser
 
-        problems = []  # type: List[Tuple[str, str]]
+        problems: List[Tuple[str, str]] = []
 
         def collect(name: str, exc: ValidationError) -> None:
             for message in exc.messages:

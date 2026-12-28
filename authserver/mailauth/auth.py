@@ -26,10 +26,10 @@ class UnixCryptCompatibleSHA256Hasher(hashers.BasePasswordHasher):
     """
 
     # double the default
-    rounds = 1070000  # type: int
+    rounds: int = 1070000
     # algorithm must be non-empty for hackish compatibility with django.contrib.auth.hashers so
     # identify_hasher can find us
-    algorithm = "sha256_passlib"  # type: str
+    algorithm: str = "sha256_passlib"
 
     def _split_encoded(self, encoded: str) -> Tuple[int, str, str]:
         _, five, rounds, salt, hash = encoded.split("$")
@@ -128,8 +128,8 @@ class MNUserAuthenticationBackend(object):
         if username is None or password is None:
             return None
 
-        user = None  # type: Optional[MNUser]
-        tocheck_password = None  # type: Optional[str]
+        user: Optional[MNUser] = None
+        tocheck_password: Optional[str] = None
         if "@" not in username or username.count("@") > 1:
             try:
                 service_user = MNServiceUser.objects.select_related("user").get(username=username)

@@ -76,10 +76,10 @@ def _handle_client_registration(client: OT, mgr: CMDT, **options: Any) -> bool:
 
     if options["publish_to_vault"] and hasattr(settings, "VAULT") and settings.VAULT is not None:
         try:
-            cl = settings.VAULT.authenticated_client(
+            cl: hvac.Client = settings.VAULT.authenticated_client(
                 url=settings.VAULT_ADDRESS,
                 verify=os.getenv("VAULT_CA", "https" in settings.VAULT_ADDRESS)
-            )  # type: hvac.Client
+            )
             cl.write(
                 options["publish_to_vault"],
                 **credentials

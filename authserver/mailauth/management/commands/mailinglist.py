@@ -63,7 +63,7 @@ class Command(BaseCommand):
         parser.add_argument("-c", "--contains", dest="contains", default=None)
 
     def _read_addresses(self, values: List[str]) -> List[str]:
-        result = []  # type: List[str]
+        result: List[str] = []
         for value in values:
             if value == "-":
                 for line in sys.stdin:

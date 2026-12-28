@@ -148,8 +148,8 @@ class ScopeValidationAuthView(AuthorizationView):
     def get(self, request: AuthenticatedHttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         _log.debug("ScopeValidationAuthView.get()")
         # super.get will initialize self.oauth2_data and now we can do additional validation
-        resp = None  # type: Optional[HttpResponse]
-        missing_permissions = None  # type: Optional[Set[MNApplicationPermission]]
+        resp: Optional[HttpResponse] = None
+        missing_permissions: Optional[Set[MNApplicationPermission]] = None
         try:
             resp = super().get(request, *args, **kwargs)
         except MissingPermissions as e:
@@ -160,7 +160,7 @@ class ScopeValidationAuthView(AuthorizationView):
         if resp is not None and (isinstance(resp, AppHandoffResponse) or not 200 <= resp.status_code < 300):
             return resp
 
-        app = self.oauth2_data['application']  # type: MNApplication
+        app: MNApplication = self.oauth2_data['application']
 
         if missing_permissions is None:
             missing_permissions = find_missing_permissions(app, request.user)
@@ -211,7 +211,7 @@ class FakeUserInfoView(ProtectedResourceView):
             return HttpResponseBadRequest('{"error": "Not a valid authorization domain"}',
                                           content_type="application/json")
 
-        user = request.resource_owner  # type: MNUser
+        user: MNUser = request.resource_owner
         if user.delivery_mailbox is None:
             return HttpResponseBadRequest('{"error": "User has no primary email address"')
 
@@ -281,7 +281,7 @@ class UserLoginAPIView(JWTViewHelperMixin, View):
         )
 
     def _parse_request(self, request: HttpRequest) -> _AuthRequest:
-        scopes = []  # type: List[str]
+        scopes: List[str] = []
         if request.content_type == "application/json":
             data = json.loads(request.body.decode("utf-8"))
             if "username" not in data:

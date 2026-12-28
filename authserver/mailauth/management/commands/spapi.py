@@ -23,7 +23,7 @@ class Command(BaseCommand):
     def _install(self, **options: Any) -> None:
         # Mail prefixes are matched ignoring case, with UPPER() like Django's __iexact lookups, so the queries use
         # the index of the emailalias_unique_ignoring_case constraint.
-        cur = connection.cursor()  # type: CursorWrapper
+        cur: CursorWrapper = connection.cursor()
         cur.execute("""
             CREATE OR REPLACE FUNCTION authserver_get_alias(in_mailprefix varchar, in_domain_name varchar)
                               RETURNS TABLE (id integer, user_id uuid, domain_id integer,
@@ -330,7 +330,7 @@ class Command(BaseCommand):
             q += "to_regprocedure('{fnsig}') IS NOT NULL AS a{count}{comma}".format(
                     fnsig=sig, count=ix, comma="," if ix < len(self.spapi_signatures) - 1 else "")
 
-        cur = connection.cursor()  # type: CursorWrapper
+        cur: CursorWrapper = connection.cursor()
         cur.execute("""
             SELECT {query}
         """.format(query=q))
@@ -364,7 +364,7 @@ class Command(BaseCommand):
             sys.exit(1)
 
     def _grant(self, user: Sequence[str], **options: Any) -> None:
-        cur = connection.cursor()  # type: CursorWrapper
+        cur: CursorWrapper = connection.cursor()
         for u in user:
             for sig in self.spapi_signatures:
                 cur.execute("""
@@ -372,7 +372,7 @@ class Command(BaseCommand):
                 """.format(fnsignature=sig, username=u))
 
     def _revoke(self, user: Sequence[str], **options: Any) -> None:
-        cur = connection.cursor()  # type: CursorWrapper
+        cur: CursorWrapper = connection.cursor()
         for u in user:
             for sig in self.spapi_signatures:
                 cur.execute("""
@@ -384,11 +384,11 @@ class Command(BaseCommand):
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(**kwargs)
 
-        subparsers = parser.add_subparsers(
+        subparsers: argparse._SubParsersAction = parser.add_subparsers(
             dest='scmd',
             title="subcommands",
             parser_class=SubCommandParser
-        )  # type: argparse._SubParsersAction
+        )
 
         inst_sp = subparsers.add_parser("install", help="Create stored procedure API in the database")
         grant_sp = subparsers.add_parser("grant", help="Grant access to the stored procedure API to a database user")

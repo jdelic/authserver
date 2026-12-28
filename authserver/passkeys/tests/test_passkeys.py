@@ -382,7 +382,7 @@ class LoginTests(PasskeyTestCase):
         other = Client()
         other.cookies = cast(SimpleCookie, self.client.cookies.copy())
         pop_state = PasskeyLoginVerifyView.pop_state
-        responses = []  # type: List[Any]
+        responses: List[Any] = []
 
         def log_in_elsewhere_first(view: Any, request: Any, *args: Any) -> Any:
             self.assertIn("passkeys_authentication_state", request.session)

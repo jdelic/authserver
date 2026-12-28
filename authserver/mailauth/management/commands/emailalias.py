@@ -30,11 +30,11 @@ class Command(BaseCommand):
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(**kwargs)
 
-        subparsers = parser.add_subparsers(
+        subparsers: argparse._SubParsersAction = parser.add_subparsers(
             dest="scmd",
             title="subcommands",
             parser_class=SubCommandParser,
-        )  # type: argparse._SubParsersAction
+        )
 
         list_sp = subparsers.add_parser("list", help="List email aliases")
         self._add_selector_arguments(list_sp)
