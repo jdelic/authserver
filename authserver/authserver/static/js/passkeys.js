@@ -147,14 +147,6 @@
         });
     };
 
-    for (const form of document.querySelectorAll("form[data-confirm]")) {
-        form.addEventListener("submit", (event) => {
-            if (!window.confirm(form.dataset.confirm)) {
-                event.preventDefault();
-            }
-        });
-    }
-
     const login = document.querySelector("[data-passkey-login]");
     const dialog = document.querySelector("[data-passkey-dialog]");
     if (window.PublicKeyCredential) {

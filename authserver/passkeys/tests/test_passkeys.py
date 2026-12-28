@@ -570,6 +570,9 @@ class ManagementTests(PasskeyTestCase):
     def manage(self, name: str, *args: Any, data: Optional[Dict[str, str]] = None) -> Any:
         return self.client.post(reverse(name, args=args), data or {}, secure=True, headers={"host": HOST})
 
+    def confirm(self, name: str, *args: Any) -> Any:
+        return self.client.get(reverse(name, args=args), secure=True, headers={"host": HOST})
+
     def test_rename_and_delete_own_passkeys(self) -> None:
         self.password_login("bob@example.com")
         bobs = self.register(name="Bob's key")
@@ -577,6 +580,7 @@ class ManagementTests(PasskeyTestCase):
         passkey = self.register(name="Phone")
 
         self.assertEqual(404, self.manage("passkey-rename", bobs.pk, data={"name": "x"}).status_code)
+        self.assertEqual(404, self.confirm("passkey-delete", bobs.pk).status_code)
         self.assertEqual(404, self.manage("passkey-delete", bobs.pk).status_code)
         self.assertRedirects(self.manage("passkey-rename", passkey.pk, data={"name": " Tablet "}),
                              "/dashboard/?tab=passkeys", fetch_redirect_response=False)
@@ -584,6 +588,8 @@ class ManagementTests(PasskeyTestCase):
         passkey.refresh_from_db()
         self.assertEqual("Tablet", passkey.name)
 
+        self.assertContains(self.confirm("passkey-delete", passkey.pk), "Delete passkey Tablet?")
+        self.assertTrue(WebAuthnCredential.objects.filter(pk=passkey.pk).exists())
         with self.assertLogs("passkeys", "INFO") as logs:
             self.manage("passkey-delete", passkey.pk)
         self.assertIn(f"Deleted passkey {passkey.pk} of user {self.owner.pk}", logs.output[0])
@@ -599,7 +605,6 @@ class ManagementTests(PasskeyTestCase):
         response = self.get_dashboard(host="example.org")
         self.assertEqual(["example.org", "a.example.org"], [d["rp_id"] for d in response.context["passkey_domains"]])
         self.assertContains(response, "data-passkey-row", count=2)
-        self.assertContains(response, "isn't synced to other devices")
 
         # without passkeys for this host, existing ones can still be managed, but not added
         Domain.objects.update(passkeys_enabled=False)
@@ -623,17 +628,18 @@ class ManagementTests(PasskeyTestCase):
                 self.get_dashboard()
             self.assertEqual(1, sum('FROM "passkeys_webauthncredential"' in q["sql"] for q in queries))
 
-    def test_shows_whether_a_passkey_is_synced(self) -> None:
+    def test_suggests_a_second_passkey_unless_the_only_one_is_synced(self) -> None:
         self.password_login()
         passkey = self.register(SoftAuthenticator(f"https://{HOST}", synced=True))
-        response = self.get_dashboard()
-        self.assertContains(response, "Password manager, synced")
-        self.assertNotContains(response, "isn't synced to other devices")
+        self.assertFalse(self.get_dashboard().context["passkey_suggest_second"])
 
-        WebAuthnCredential.objects.filter(pk=passkey.pk).update(backup_state=False)
-        response = self.get_dashboard()
-        self.assertContains(response, "Password manager, not synced yet")
-        self.assertContains(response, "isn't synced to other devices")
+        passkey.backup_state = False
+        passkey.save()
+        self.assertEqual("Password manager, not synced yet", passkey.stored_in)
+        self.assertTrue(self.get_dashboard().context["passkey_suggest_second"])
+
+        self.register()
+        self.assertFalse(self.get_dashboard().context["passkey_suggest_second"])
 
     def test_shows_where_a_passkey_is_stored(self) -> None:
         bitwarden, windows_hello, windows_hello_software, unknown = [
@@ -685,6 +691,9 @@ class ManagementTests(PasskeyTestCase):
         self.assertContains(response, "<li>1 passkey</li>", html=True)
         self.assertEqual(404, self.manage("passkey-subuser-delete", sub.pk, own.pk).status_code)
         self.assertEqual(404, self.manage("passkey-delete", passkey.pk).status_code)
+        self.assertEqual(404, self.confirm("passkey-subuser-delete", sub.pk, own.pk).status_code)
+        self.assertContains(self.confirm("passkey-subuser-delete", sub.pk, passkey.pk), "Delete passkey Shop key?")
+        self.assertTrue(WebAuthnCredential.objects.filter(pk=passkey.pk).exists())
         self.assertEqual(302, self.manage("passkey-subuser-delete", sub.pk, passkey.pk).status_code)
         self.assertEqual([own], list(WebAuthnCredential.objects.all()))
 

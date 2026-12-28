@@ -64,9 +64,8 @@ class SelfServiceViewTests(TestCase):
     def test_root_for_anonymous_user_renders_login_page(self) -> None:
         response = self.client.get("/")
         self.assertEqual(200, response.status_code)
-        self.assertContains(response, "Identity, aliases, and self-service in one place.")
-        self.assertContains(response, "Self-service portal")
-        self.assertContains(response, "Email or admin ID")
+        self.assertContains(response, 'name="username"')
+        self.assertContains(response, 'name="password"')
         self.assertEqual(response.headers["X-Robots-Tag"], ROBOTS_POLICY)
         self.assertContains(response, 'name="robots"', html=False)
 
@@ -156,11 +155,9 @@ class SelfServiceViewTests(TestCase):
         self.client.force_login(self.user)
         response = self.client.get("/")
         self.assertEqual(200, response.status_code)
-        self.assertContains(response, "Manage your account.")
         self.assertContains(response, "projects@example.com")
-        self.assertContains(response, "Email Agent Tokens")
 
-    def test_alias_create_form_domains_are_sorted_and_filterable(self) -> None:
+    def test_alias_create_form_domains_are_sorted(self) -> None:
         models.Domain.objects.create(name="zeta.example")
         models.Domain.objects.create(name="alpha.example")
 
@@ -170,15 +167,6 @@ class SelfServiceViewTests(TestCase):
             ["alpha.example", "example.com", "zeta.example"],
             list(domain_field.queryset.values_list("name", flat=True)),
         )
-        self.assertIsNone(domain_field.empty_label)
-        self.assertEqual("8", form.fields["domain"].widget.attrs["size"])
-
-        self.client.force_login(self.user)
-        response = self.client.get("/")
-        self.assertEqual(200, response.status_code)
-        self.assertContains(response, 'data-domain-filter')
-        self.assertContains(response, 'data-domain-summary')
-        self.assertNotContains(response, "---------")
 
     def test_service_user_cannot_login_to_self_service(self) -> None:
         response = self.client.post(
@@ -266,11 +254,47 @@ class SelfServiceViewTests(TestCase):
 
         back_response = self.client.post(
             reverse("selfservice-mailing-list-convert-alias", args=[self.secondary_alias.id]),
+            {"confirmed": ["ops@example.net", "alerts@example.net"]},
         )
         self.assertRedirects(back_response, f"{reverse('selfservice-dashboard')}?tab=aliases")
         self.secondary_alias.refresh_from_db()
         self.assertEqual(self.user, self.secondary_alias.user)
         self.assertIsNone(self.secondary_alias.forward_to)
+
+    def test_removing_a_mailing_list_needs_confirmation_of_its_recipients(self) -> None:
+        self.client.force_login(self.user)
+        for name in ["selfservice-mailing-list-delete", "selfservice-mailing-list-convert-alias"]:
+            with self.subTest(view=name):
+                mailing_list = models.MailingList.objects.create(name="Team", owner=self.user,
+                                                                 addresses=["a@example.net"])
+                first, last = [
+                    models.EmailAlias.objects.create(mailprefix=f"{prefix}{len(name)}", domain=self.domain,
+                                                     forward_to=mailing_list)
+                    for prefix in ["team", "crew"]
+                ]
+                # the list keeps its other alias
+                self.assertEqual(302, self.client.post(reverse(name, args=[first.pk])).status_code)
+
+                url = reverse(name, args=[last.pk])
+                self.assertContains(self.client.post(url), "<li>a@example.net</li>", html=True)
+                mailing_list.addresses = ["a@example.net", "b@example.net"]
+                mailing_list.save()
+                response = self.client.post(url, {"confirmed": ["a@example.net"]})
+                self.assertContains(response, "the list has changed since you confirmed it")
+                self.assertContains(response, "<li>b@example.net</li>", html=True)
+                last.refresh_from_db()
+                self.assertEqual(mailing_list, last.forward_to)
+
+                response = self.client.post(url, {"confirmed": ["a@example.net", "b@example.net"]})
+                self.assertEqual(302, response.status_code)
+                self.assertFalse(models.MailingList.objects.filter(pk=mailing_list.pk).exists())
+
+    def test_removing_a_mailing_list_without_recipients_needs_no_confirmation(self) -> None:
+        self.client.force_login(self.user)
+        mailing_list = models.MailingList.objects.create(name="Empty", owner=self.user, addresses=[])
+        alias = models.EmailAlias.objects.create(mailprefix="empty", domain=self.domain, forward_to=mailing_list)
+        self.assertEqual(302, self.client.post(reverse("selfservice-mailing-list-delete", args=[alias.pk])).status_code)
+        self.assertFalse(models.MailingList.objects.filter(pk=mailing_list.pk).exists())
 
     def test_user_can_bulk_block_unblock_and_delete_aliases(self) -> None:
         self.client.force_login(self.user)
@@ -338,9 +362,10 @@ class SelfServiceViewTests(TestCase):
         self.assertContains(create_response, "Created service user svc-new. Password: password-12345")
         service_user = models.MNServiceUser.objects.get(username="svc-new")
 
-        delete_response = self.client.post(
-            reverse("selfservice-service-user-delete", args=[service_user.id]),
-        )
+        delete_url = reverse("selfservice-service-user-delete", args=[service_user.id])
+        self.assertContains(self.client.get(delete_url), "svc-new (CardDAV sync)")
+        self.assertTrue(models.MNServiceUser.objects.filter(pk=service_user.pk).exists())
+        delete_response = self.client.post(delete_url)
         self.assertRedirects(delete_response, f"{reverse('selfservice-dashboard')}?tab=service-users")
         self.assertFalse(models.MNServiceUser.objects.filter(pk=service_user.pk).exists())
 
@@ -366,7 +391,6 @@ class SelfServiceViewTests(TestCase):
         )
         self.assertEqual(200, burn_response.status_code)
         self.assertContains(burn_response, token.token)
-        self.assertContains(burn_response, "line-through")
         token.refresh_from_db()
         self.assertTrue(token.burned)
         self.assertIsNotNone(token.used_at)

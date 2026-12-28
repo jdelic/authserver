@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Any, Optional, cast
+from typing import Any, Optional, Sequence, cast
 from urllib.parse import parse_qs, urlsplit
 
 from django.contrib import messages
@@ -521,6 +521,27 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
         return redirect(get_dashboard_url(DASHBOARD_TAB_ALIASES))
 
 
+class ConfirmationMixin:
+    """
+    For views that ask before they do something that can't be undone. The page's button sends a POST request to the
+    same URL.
+    """
+    def render_confirmation(self, request: HttpRequest, title: str, description: str, button: str, tab: str,
+                            items: Sequence[str] = ()) -> HttpResponse:
+        """
+        :param tab: the dashboard tab to return to
+        :param items: what will be lost. The page sends these back as ``confirmed``.
+        """
+        return render(request, "selfservice/confirm.html", {
+            "title": title,
+            "description": description,
+            "button": button,
+            "cancel_url": get_dashboard_url(tab),
+            "items": items,
+            "changed": "confirmed" in request.POST,
+        })
+
+
 class MailingListBaseView(SelfServiceAccessMixin, View):
     template_name = "selfservice/mailing_list_form.html"
 
@@ -632,9 +653,35 @@ class MailingListEditView(MailingListBaseView):
         return redirect(get_dashboard_url(DASHBOARD_TAB_MAILING_LISTS))
 
 
-class MailingListConvertToAliasView(MailingListBaseView):
+class MailingListRemovalView(ConfirmationMixin, MailingListBaseView):
+    def get_unconfirmed_recipients(self, request: AuthenticatedHttpRequest, alias: EmailAlias) -> list[str]:
+        """
+        The recipients that are lost with this alias, if the user hasn't confirmed all of them. The mailing list only
+        goes away with its last alias.
+        """
+        # the lock keeps the recipients from changing until the list is deleted
+        mailing_list = get_object_or_404(MailingList.objects.select_for_update(), pk=alias.forward_to_id)
+        if mailing_list.emailalias_set.exclude(pk=alias.pk).exists():
+            return []
+        if set(mailing_list.addresses) <= set(request.POST.getlist("confirmed")):
+            return []
+        return mailing_list.addresses
+
+
+class MailingListConvertToAliasView(MailingListRemovalView):
+    @transaction.atomic
     def post(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_mailing_list_alias(request, alias_id)
+        recipients = self.get_unconfirmed_recipients(request, alias)
+        if recipients:
+            address = f"{alias.mailprefix}@{alias.domain.name}"
+            return self.render_confirmation(
+                request, f"Convert {address} to a user alias?",
+                f"Mail to {address} will be delivered to you instead. This deletes the mailing list and its "
+                "recipients:",
+                "Convert to user alias", DASHBOARD_TAB_MAILING_LISTS, recipients,
+            )
+
         mailing_list = cast(MailingList, alias.forward_to)
         alias.user = request.user
         alias.forward_to = None
@@ -654,10 +701,19 @@ class MailingListConvertToAliasView(MailingListBaseView):
         return redirect(get_dashboard_url(DASHBOARD_TAB_ALIASES))
 
 
-class MailingListDeleteView(MailingListBaseView):
+class MailingListDeleteView(MailingListRemovalView):
+    @transaction.atomic
     def post(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_mailing_list_alias(request, alias_id)
         alias_address = f"{alias.mailprefix}@{alias.domain.name}"
+        recipients = self.get_unconfirmed_recipients(request, alias)
+        if recipients:
+            return self.render_confirmation(
+                request, f"Delete mailing list {alias_address}?",
+                f"Mail to {alias_address} will no longer be accepted. This also deletes the recipients:",
+                "Delete mailing list", DASHBOARD_TAB_MAILING_LISTS, recipients,
+            )
+
         mailing_list = cast(MailingList, alias.forward_to)
         alias.delete()
         if mailing_list.emailalias_set.exists():
@@ -689,11 +745,23 @@ class ServiceUserCreateView(SelfServiceAccessMixin, DashboardContextMixin, View)
         )
 
 
-class ServiceUserDeleteView(SelfServiceAccessMixin, View):
+class ServiceUserDeleteView(ConfirmationMixin, SelfServiceAccessMixin, View):
     subuser_allowed = True
 
+    def get_service_user(self, request: AuthenticatedHttpRequest, service_user_id: int) -> MNServiceUser:
+        return get_object_or_404(MNServiceUser, pk=service_user_id, user=request.user)
+
+    def get(self, request: AuthenticatedHttpRequest, service_user_id: int) -> HttpResponse:
+        service_user = self.get_service_user(request, service_user_id)
+        description = f" ({service_user.description})" if service_user.description else ""
+        return self.render_confirmation(
+            request, "Delete service user?",
+            f"Devices and apps that use {service_user.username}{description} won't be able to sign in anymore.",
+            "Delete service user", DASHBOARD_TAB_SERVICE_USERS,
+        )
+
     def post(self, request: AuthenticatedHttpRequest, service_user_id: int) -> HttpResponse:
-        service_user = get_object_or_404(MNServiceUser, pk=service_user_id, user=request.user)
+        service_user = self.get_service_user(request, service_user_id)
         username = service_user.username
         service_user.delete()
         messages.success(request, f"Deleted service user {username}.")
@@ -792,7 +860,16 @@ class SubUserEditView(SubUserMixin, View):
         return redirect(get_dashboard_url(DASHBOARD_TAB_SUBUSERS))
 
 
-class SubUserPasswordResetView(SubUserMixin, View):
+class SubUserPasswordResetView(ConfirmationMixin, SubUserMixin, View):
+    def get(self, request: AuthenticatedHttpRequest, user_id: Any) -> HttpResponse:
+        subuser = self.get_subuser(request, user_id)
+        return self.render_confirmation(
+            request, "Create a new password?",
+            f"The current password of {subuser.identifier} stops working immediately. You'll see the new one on the "
+            "next page.",
+            "Create new password", DASHBOARD_TAB_SUBUSERS,
+        )
+
     def post(self, request: AuthenticatedHttpRequest, user_id: Any) -> HttpResponse:
         subuser = self.get_subuser(request, user_id)
         password = generate_password(24)

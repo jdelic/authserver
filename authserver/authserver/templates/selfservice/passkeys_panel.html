@@ -41,10 +41,7 @@
                                             <button type="submit" class="btn btn-primary btn-sm">Save</button>
                                         </form>
                                     </details>
-                                    <form method="post" action="{% url 'passkey-delete' passkey.pk %}" data-confirm="Delete passkey {{ passkey.name }}? You can't sign in with it anymore.">
-                                        {% csrf_token %}
-                                        <button type="submit" class="btn btn-danger-soft btn-sm">Delete</button>
-                                    </form>
+                                    <a href="{% url 'passkey-delete' passkey.pk %}" class="btn btn-danger-soft btn-sm">Delete</a>
                                 </div>
                             </div>
                         </article>

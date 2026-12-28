@@ -21,8 +21,8 @@ from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import AttestationConveyancePreference, AuthenticatorSelectionCriteria, \
     AuthenticatorTransport, PublicKeyCredentialDescriptor, ResidentKeyRequirement, UserVerificationRequirement
 
-from authserver.selfservice_views import DASHBOARD_TAB_PASSKEYS, DASHBOARD_TAB_SUBUSERS, SelfServiceAccessMixin, \
-    get_dashboard_url, get_login_redirect_url, mark_session_as_user_login
+from authserver.selfservice_views import DASHBOARD_TAB_PASSKEYS, DASHBOARD_TAB_SUBUSERS, ConfirmationMixin, \
+    SelfServiceAccessMixin, get_dashboard_url, get_login_redirect_url, mark_session_as_user_login
 from mailauth.models import MNUser
 from passkeys import algorithms
 from passkeys.models import WebAuthnCredential
@@ -289,22 +289,44 @@ class PasskeyRenameView(SelfServiceAccessMixin, View):
         return redirect(get_dashboard_url(DASHBOARD_TAB_PASSKEYS))
 
 
-class PasskeyDeleteView(SelfServiceAccessMixin, View):
+class PasskeyDeleteView(ConfirmationMixin, SelfServiceAccessMixin, View):
     subuser_allowed = True
 
+    def get_passkey(self, request: HttpRequest, passkey_id: int) -> WebAuthnCredential:
+        return get_object_or_404(WebAuthnCredential, pk=passkey_id, user=request.user)
+
+    def get(self, request: HttpRequest, passkey_id: int) -> HttpResponse:
+        passkey = self.get_passkey(request, passkey_id)
+        return self.render_confirmation(
+            request, f"Delete passkey {passkey.name}?",
+            f"You won't be able to sign in to {passkey.rp_id} with this passkey anymore.",
+            "Delete passkey", DASHBOARD_TAB_PASSKEYS,
+        )
+
     def post(self, request: HttpRequest, passkey_id: int) -> HttpResponse:
-        passkey = get_object_or_404(WebAuthnCredential, pk=passkey_id, user=request.user)
+        passkey = self.get_passkey(request, passkey_id)
         passkey.delete()
         messages.success(request, f"Deleted passkey {passkey.name}.")
         return redirect(get_dashboard_url(DASHBOARD_TAB_PASSKEYS))
 
 
-class SubUserPasskeyDeleteView(SelfServiceAccessMixin, View):
-    def post(self, request: HttpRequest, user_id: Any, passkey_id: int) -> HttpResponse:
-        passkey = get_object_or_404(
+class SubUserPasskeyDeleteView(ConfirmationMixin, SelfServiceAccessMixin, View):
+    def get_passkey(self, request: HttpRequest, user_id: Any, passkey_id: int) -> WebAuthnCredential:
+        return get_object_or_404(
             WebAuthnCredential.objects.select_related("user"),
             pk=passkey_id, user_id=user_id, user__namespace_alias__user=request.user,
         )
+
+    def get(self, request: HttpRequest, user_id: Any, passkey_id: int) -> HttpResponse:
+        passkey = self.get_passkey(request, user_id, passkey_id)
+        return self.render_confirmation(
+            request, f"Delete passkey {passkey.name}?",
+            f"{passkey.user.identifier} won't be able to sign in to {passkey.rp_id} with this passkey anymore.",
+            "Delete passkey", DASHBOARD_TAB_SUBUSERS,
+        )
+
+    def post(self, request: HttpRequest, user_id: Any, passkey_id: int) -> HttpResponse:
+        passkey = self.get_passkey(request, user_id, passkey_id)
         passkey.delete()
         _log.info("Passkey of %s was deleted by the namespace owner %s", passkey.user.identifier, request.user)
         messages.success(request, f"Deleted passkey {passkey.name} of {passkey.user.identifier}.")

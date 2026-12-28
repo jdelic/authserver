@@ -383,10 +383,7 @@
                                             </div>
                                             <div class="flex flex-wrap gap-2">
                                                 <a href="{% url 'selfservice-subuser-edit' subuser.pk %}" class="btn btn-secondary btn-sm">Edit</a>
-                                                <form method="post" action="{% url 'selfservice-subuser-password' subuser.pk %}">
-                                                    {% csrf_token %}
-                                                    <button type="submit" class="btn btn-warning-soft btn-sm">New password</button>
-                                                </form>
+                                                <a href="{% url 'selfservice-subuser-password' subuser.pk %}" class="btn btn-warning-soft btn-sm">New password</a>
                                                 {% if subuser.is_active %}
                                                     <form method="post" action="{% url 'selfservice-subuser-deactivate' subuser.pk %}">
                                                         {% csrf_token %}
@@ -411,10 +408,7 @@
                                                                 <div class="min-w-0">
                                                                     {% include "selfservice/passkey_details.html" with show_domain=True %}
                                                                 </div>
-                                                                <form method="post" action="{% url 'passkey-subuser-delete' subuser.pk passkey.pk %}" data-confirm="Delete passkey {{ passkey.name }} of {{ subuser.identifier }}?">
-                                                                    {% csrf_token %}
-                                                                    <button type="submit" class="btn btn-danger-soft btn-sm">Delete</button>
-                                                                </form>
+                                                                <a href="{% url 'passkey-subuser-delete' subuser.pk passkey.pk %}" class="btn btn-danger-soft btn-sm shrink-0 self-start">Delete</a>
                                                             </div>
                                                         {% endfor %}
                                                     </div>
@@ -495,10 +489,7 @@
                                         <p class="mt-2 text-sm leading-6 text-slate-500">No description provided.</p>
                                     {% endif %}
                                 </div>
-                                <form method="post" action="{% url 'selfservice-service-user-delete' service_user.id %}">
-                                    {% csrf_token %}
-                                    <button type="submit" class="btn btn-primary btn-sm">Delete</button>
-                                </form>
+                                <a href="{% url 'selfservice-service-user-delete' service_user.id %}" class="btn btn-primary btn-sm shrink-0 self-start">Delete</a>
                             </div>
                         </article>
                     {% empty %}
@@ -568,9 +559,8 @@
 
     {% if 'passkeys' in available_tabs %}
         {% include "selfservice/passkeys_panel.html" %}
+        <script src="{% static 'js/passkeys.js' %}" defer></script>
     {% endif %}
-    {# also needed without the panel, to confirm the deletion of a sub-user's passkeys #}
-    <script src="{% static 'js/passkeys.js' %}" defer></script>
 
     <script>
         (() => {
