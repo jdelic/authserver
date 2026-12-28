@@ -34,7 +34,7 @@ def _create_key(pkey: RSAPrivateKeyWithSerialization) -> Key:
         encryption_algorithm=serialization.NoEncryption(),
     ).decode("utf-8")
 
-    pub = pkey.public_key()  # type: RSAPublicKeyWithSerialization
+    pub: RSAPublicKeyWithSerialization = pkey.public_key()
     pubpem = pub.public_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo
@@ -43,8 +43,8 @@ def _create_key(pkey: RSAPrivateKeyWithSerialization) -> Key:
 
 
 def generate_rsa_key(length: int=2048) -> Key:
-    pkey = rsa.generate_private_key(
-        public_exponent=65537, key_size=length, backend=default_backend())  # type: RSAPrivateKeyWithSerialization
+    pkey: RSAPrivateKeyWithSerialization = rsa.generate_private_key(
+        public_exponent=65537, key_size=length, backend=default_backend())
     return _create_key(pkey)
 
 

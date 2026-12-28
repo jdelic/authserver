@@ -2,17 +2,15 @@ import base64
 import hashlib
 import json
 import secrets
-from typing import Optional
-from unittest import mock
+from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, urlsplit
 
-from django.http import HttpResponse
 from django.test import TestCase
 from django.urls import reverse
 from oauth2_provider.settings import oauth2_settings
 
 from mailauth import models
-from mailauth.utils import generate_rsa_key
+from mailauth.utils import Key, generate_rsa_key
 
 
 CLIENT_SECRET = "sekrit-test-client-secret"
@@ -25,6 +23,12 @@ class RFC9207AuthzResponseIssTests(TestCase):
     RFC 9207 `iss` authorization-response parameter tests. Reuses the
     domain/user/app setup pattern from test_oauth2_oidc.py.
     """
+    key: Key
+    domain: models.Domain
+    user: models.MNUser
+    alias: models.EmailAlias
+    app: models.MNApplication
+    app_with_iss_redirect: models.MNApplication
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -63,7 +67,7 @@ class RFC9207AuthzResponseIssTests(TestCase):
         )
 
     def _authorize(self, app: models.MNApplication, redirect_uri: str, code_verifier: str,
-                   state: Optional[str] = None, scope: str = "openid profile email") -> HttpResponse:
+                   state: Optional[str] = None, scope: str = "openid profile email") -> Any:
         code_challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
             .rstrip(b"=")
@@ -82,7 +86,8 @@ class RFC9207AuthzResponseIssTests(TestCase):
             params["state"] = state
         return self.client.get(reverse("oauth2_provider:authorize"), params, secure=True)
 
-    def _redeem_code(self, app, code: str, redirect_uri: str, code_verifier: str) -> dict:
+    def _redeem_code(self, app: models.MNApplication, code: str, redirect_uri: str,
+                     code_verifier: str) -> Dict[str, Any]:
         response = self.client.post(
             reverse("oauth2_provider:token"),
             {
@@ -148,10 +153,6 @@ class RFC9207AuthzResponseIssTests(TestCase):
         redirect_uri = "http://127.0.0.1/callback"
         self.app.redirect_uris = redirect_uri
         self.app.save()
-        # only the target matters here, not the page
-        render = mock.patch("mailauth.views.render_to_string", return_value="")
-        render.start()
-        self.addCleanup(render.stop)
         for scope, parameter in [("openid", "code"), ("not-a-real-scope", "error")]:
             with self.subTest(parameter=parameter):
                 response = self._authorize(self.app, redirect_uri, secrets.token_urlsafe(48), scope=scope)

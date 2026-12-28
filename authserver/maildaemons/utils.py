@@ -4,7 +4,6 @@ import socket
 from email import policy
 
 from email._policybase import Policy, compat32
-from email.header import Header
 from email.message import Message, _formatparam, SEMISPACE  # type: ignore
 
 
@@ -29,7 +28,7 @@ Sorry, there is nothing I can do about that.
 """
 
 
-AddressTuple = Tuple[Optional[str], Optional[int]]
+AddressTuple = Tuple[str, int]
 
 
 class SMTPWrapper:
@@ -40,18 +39,18 @@ class SMTPWrapper:
     """
     def __init__(self, *,
                  relay: AddressTuple,
-                 error_relay: AddressTuple = (None, None)) -> None:
+                 error_relay: Optional[AddressTuple] = None) -> None:
         self.external_ip = relay[0]
         self.external_port = relay[1]
-        self.error_relay_ip = error_relay[0]
-        self.error_relay_port = error_relay[1]
+        self.error_relay_ip = error_relay[0] if error_relay else None
+        self.error_relay_port = error_relay[1] if error_relay else None
 
     def _format_denied_recipients(self, original_mail: bytes, recipients: Sequence[str]) -> bytes:
         parser = BytesParser()
-        msg = parser.parsebytes(original_mail, True)  # type: ignore
+        msg = parser.parsebytes(original_mail, True)
         msg["Subject"] = "[mailforwarder error] Re: %s" % msg["Subject"]
         # this should never be None at this point, but typewise it could be
-        msg["To"] = cast(Union[str, Header], msg["From"])
+        msg["To"] = cast(str, msg["From"])
         msg["From"] = "mailforwarder bounce <>"
 
         rcptlist = ""
@@ -115,8 +114,8 @@ class SMTPWrapper:
 
 class SaneMessage(Message):
     def __init__(self, *args: Any) -> None:
-        self.policy = compat32  # type: Policy
-        self._headers = []  # type: List[Any]
+        self.policy: Policy = compat32
+        self._headers: List[Any] = []
         super().__init__(*args)
 
     def prepend(self, name: str, val: str) -> None:

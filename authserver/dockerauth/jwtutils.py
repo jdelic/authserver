@@ -18,7 +18,7 @@ class JWTViewHelperMixin:
     def _create_jwt(self, claim: Dict[str, Any], key_pemstr: str) -> str:
         _log.debug("Encoding JWT response: %s", claim)
 
-        pk = import_rsa_key(key_pemstr).key.public_key()  # type: RSAPublicKeyWithSerialization
+        pk: RSAPublicKeyWithSerialization = import_rsa_key(key_pemstr).key.public_key()
         pk_der = pk.public_bytes(encoding=serialization.Encoding.DER,
                                  format=serialization.PublicFormat.SubjectPublicKeyInfo)
 
@@ -57,7 +57,7 @@ class JWTViewHelperMixin:
             return None
 
         try:
-            user = MNUser.objects.get(pk=token["sub"])  # type: MNUser
+            user: MNUser = MNUser.objects.get(pk=token["sub"])
         except MNUser.DoesNotExist:
             _log.warning("No such user from valid JWT. %s", jwtstr)
             return None

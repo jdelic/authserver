@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from django.contrib.auth import hashers
 
 
-orig_identify_hasher = None  # type: Union[Callable[[str], hashers.BasePasswordHasher], None]
+orig_identify_hasher: "Union[Callable[[str], hashers.BasePasswordHasher], None]" = None
 
 
 def mauth_identify_hasher(encoded: str) -> 'hashers.BasePasswordHasher':

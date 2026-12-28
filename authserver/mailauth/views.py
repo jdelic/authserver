@@ -3,7 +3,7 @@ import ipaddress
 import json
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, NamedTuple, Optional, cast
+from typing import Any, Dict, List, NamedTuple, Optional, Set, cast
 from urllib.parse import parse_qs, urlparse, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -19,6 +19,7 @@ from django.utils.cache import add_never_cache_headers
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
+from oauth2_provider.exceptions import OAuthToolkitError
 from oauth2_provider.forms import AllowForm
 from oauth2_provider.models import get_application_model
 from oauth2_provider.views import ProtectedResourceView
@@ -28,12 +29,14 @@ from oauth2_provider.views.base import AuthorizationView
 from oauth2_provider.settings import oauth2_settings
 from django_ratelimit.decorators import ratelimit
 from jwcrypto import jwk
+from oauthlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
+from oauthlib.openid.connect.core.exceptions import ConsentRequired
 
 from dockerauth.jwtutils import JWTViewHelperMixin
 from mailauth.oauth2_backends import add_iss_parameter
 from mailauth.models import MNApplication, UnresolvableUserException, Domain
-from mailauth.models import EmailAgentAuthToken, MNUser
-from mailauth.permissions import find_missing_permissions
+from mailauth.models import EmailAgentAuthToken, MNApplicationPermission, MNUser
+from mailauth.permissions import find_missing_permissions, format_permissions, log_rejection
 from mailauth.utils import AuthenticatedHttpRequest, import_rsa_key
 
 _log = logging.getLogger(__name__)
@@ -79,6 +82,12 @@ class AppHandoffResponse(HttpResponse):
         return self.redirect_to
 
 
+class MissingPermissions(Exception):
+    def __init__(self, missing_permissions: Set[MNApplicationPermission]) -> None:
+        super().__init__(format_permissions(missing_permissions))
+        self.missing_permissions = missing_permissions
+
+
 class ScopeValidationAuthView(AuthorizationView):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -110,6 +119,21 @@ class ScopeValidationAuthView(AuthorizationView):
             ),
         )
 
+    def create_authorization_response(self, request: HttpRequest, scopes: str, credentials: Dict[str, Any],
+                                      allow: bool) -> Any:
+        """
+        Overrides ``OAuthLibMixin.create_authorization_response()``. Every authorization code is created here.
+        :param allow: ``True`` if the user authorized the application or the consent page was skipped, ``False`` if
+            they declined or ``form_valid()`` rejected them. ``True`` however doesn't mean that they have the required
+            permissions.
+        """
+        if allow:
+            app = get_application_model().objects.get(client_id=credentials["client_id"])
+            missing_permissions = find_missing_permissions(app, cast(MNUser, request.user))
+            if missing_permissions:
+                raise MissingPermissions(missing_permissions)
+        return super().create_authorization_response(request, scopes, credentials, allow)
+
     def form_valid(self, form: AllowForm) -> HttpResponse:
         """
         use the base class' form logic, but always behave like users didn't authorize the app
@@ -118,29 +142,44 @@ class ScopeValidationAuthView(AuthorizationView):
         app = get_application_model().objects.get(client_id=form.cleaned_data.get('client_id'))
         missing_permissions = find_missing_permissions(app, self.request.user)
         if missing_permissions:
+            log_rejection("authorization", app, self.request.user, missing_permissions)
             form.cleaned_data['allow'] = False
 
         return super().form_valid(form)
 
+    def _send_error(self, error_class: type[OAuth2Error]) -> HttpResponse:
+        error = OAuthToolkitError(error=error_class(state=self.oauth2_data["state"]),
+                                  redirect_uri=self.oauth2_data["redirect_uri"])
+        return self.error_response(error, self.oauth2_data["application"])
+
     def get(self, request: AuthenticatedHttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         _log.debug("ScopeValidationAuthView.get()")
         # super.get will initialize self.oauth2_data and now we can do additional validation
-        resp = super().get(request, *args, **kwargs)
+        resp: Optional[HttpResponse] = None
+        missing_permissions: Optional[Set[MNApplicationPermission]] = None
+        try:
+            resp = super().get(request, *args, **kwargs)
+        except MissingPermissions as e:
+            missing_permissions = e.missing_permissions
 
         # An AppHandoffResponse is a redirect to the client rendered as a page, so it has the
         # same semantics as the 302 the base class would otherwise return.
-        if isinstance(resp, AppHandoffResponse) or not (resp.status_code >= 200 and resp.status_code < 300):
+        if resp is not None and (isinstance(resp, AppHandoffResponse) or not 200 <= resp.status_code < 300):
             return resp
 
-        app = self.oauth2_data['application']  # type: MNApplication
+        app: MNApplication = self.oauth2_data['application']
 
-        missing_permissions = find_missing_permissions(app, request.user)
-
-        _log.debug("missing_permissions: %s (%s)" %
-                   (",".join([m.permission_name for m in missing_permissions if m.permission_name is not None]),
-                    bool(missing_permissions)))
+        if missing_permissions is None:
+            missing_permissions = find_missing_permissions(app, request.user)
 
         if missing_permissions:
+            log_rejection("authorization", app, self.request.user, missing_permissions)
+
+        if "none" in request.GET.get("prompt", "").split():
+            # the client doesn't want the user to see a page (OpenID Connect Core 1.0 section 3.1.2.1)
+            return self._send_error(AccessDeniedError if missing_permissions else ConsentRequired)
+
+        if missing_permissions or resp is None:
             return render(
                 request,
                 "oauth2_provider/unauthorized.html",
@@ -179,7 +218,7 @@ class FakeUserInfoView(ProtectedResourceView):
             return HttpResponseBadRequest('{"error": "Not a valid authorization domain"}',
                                           content_type="application/json")
 
-        user = request.resource_owner  # type: MNUser
+        user: MNUser = request.resource_owner
         if user.delivery_mailbox is None:
             return HttpResponseBadRequest('{"error": "User has no primary email address"')
 
@@ -197,7 +236,7 @@ class FakeUserInfoView(ProtectedResourceView):
 _AuthRequest = NamedTuple(
     "_AuthRequest", [
         ("username", str),
-        ("password", str),
+        ("password", Optional[str]),
         ("scopes", List[str]),
     ]
 )
@@ -211,7 +250,7 @@ class UserLoginAPIView(JWTViewHelperMixin, View):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
 
-    def _parse_basic_auth(self, request: HttpRequest) -> "_AuthRequest | None":
+    def _parse_basic_auth(self, request: HttpRequest) -> Optional[_AuthRequest]:
         auth_header = request.headers.get("Authorization")
         if not auth_header:
             return None
@@ -249,7 +288,7 @@ class UserLoginAPIView(JWTViewHelperMixin, View):
         )
 
     def _parse_request(self, request: HttpRequest) -> _AuthRequest:
-        scopes = []  # type: List[str]
+        scopes: List[str] = []
         if request.content_type == "application/json":
             data = json.loads(request.body.decode("utf-8"))
             if "username" not in data:

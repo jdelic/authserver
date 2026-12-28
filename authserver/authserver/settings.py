@@ -19,6 +19,7 @@ DATABASES = {}
 INSTALLED_APPS = [
     'mailauth',
     'dockerauth',
+    'passkeys',
     'postgresql_setrole',
     'django_dbconn_retry',
     'vault12factor',
@@ -136,7 +137,7 @@ if DATABASES["default"]["ENGINE"] == 'django.db.backends.postgresql':
         DATABASES["default"]["OPTIONS"]["sslkey"] = os.getenv("DB_SSLKEY")
 
 if DEBUG:
-    ALLOWED_HOSTS = ['*']  # type: List[str]
+    ALLOWED_HOSTS: List[str] = ['*']
     CORS_ORIGIN_ALLOW_ALL = True
 else:
     # remove empty strings '' from the list
@@ -145,6 +146,9 @@ else:
 
 DOCKERAUTH_ALLOW_UNCONFIGURED_REPOS = django12factor.getenv_bool("DOCKERAUTH_ALLOW_UNCONFIGURED_REPOS")
 
+# names from passkeys.algorithms, e.g. "ES256,RS256"
+PASSKEY_DISABLED_ALGORITHMS = os.getenv("PASSKEY_DISABLED_ALGORITHMS", "").split(",")
+
 JWT_CERTIFICATE_DAYS_VALID = int(os.getenv("JWT_CERT_DAYS_VALID", "365"))
 
 AUTH_USER_MODEL = 'mailauth.MNUser'
@@ -152,6 +156,7 @@ AUTH_USER_MODEL = 'mailauth.MNUser'
 # Validate email addresses against our special DB structure
 AUTHENTICATION_BACKENDS = [
     'mailauth.auth.MNUserAuthenticationBackend',
+    'passkeys.backend.PasskeyBackend',
 ]
 
 # the one exception to the OAUTH2_PROVIDER dict, because this uses Django's 'swappable' builtin
@@ -219,7 +224,11 @@ SPAPI_DBUSERS = [s.strip() for s in os.getenv("SPAPI_DBUSERS", "").split(",")]
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/1.10/howto/static-files/
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    # adds a hash to the file names, so browsers never use an outdated file. Needs "collectstatic" to have been run.
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
 STATIC_URL = "/static/"
 STATIC_ROOT = os.path.join(BASE_DIR, "static")
 STATICFILES_DIRS = [os.path.join(BASE_DIR, "authserver", "static")]
@@ -228,7 +237,7 @@ STATICFILES_DIRS = [os.path.join(BASE_DIR, "authserver", "static")]
 COMPANY_NAME = os.getenv("AUTHSERVER_ENTITY_NAME", "FooBar Co.")
 COMPANY_LOGO_URL = os.getenv("AUTHSERVER_ENTITY_LOGO", "/static/replaceme.png")
 
-SELECT2_JS = '/static/vendor/select2/select2.full.min.js'
-SELECT2_CSS = '/static/vendor/select2/select2.min.css'
-SELECT2_I18N_PATH = '/static/vendor/select2/i18n'
+SELECT2_JS = 'vendor/select2/select2.full.min.js'
+SELECT2_CSS = 'vendor/select2/select2.min.css'
+SELECT2_I18N_PATH = 'vendor/select2/i18n'
 SELECT2_I18N_AVAILABLE_LANGUAGES = ['en']

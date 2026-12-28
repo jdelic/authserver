@@ -10,7 +10,7 @@ from oauth2_provider.settings import oauth2_settings
 from typing import Any, Dict, List, Union
 
 from mailauth.models import MNApplication, MNUser
-from mailauth.permissions import find_missing_permissions
+from mailauth.permissions import find_missing_permissions, log_rejection
 from mailauth.utils import AuthenticatedHttpRequest
 
 
@@ -38,6 +38,24 @@ class ClientPermissionValidator(OAuth2Validator):
         "groups": "profile",
     })
 
+    # oauthlib calls these for prompt=none, but it doesn't know the user. ScopeValidationAuthView returns the
+    # login_required, consent_required and access_denied errors instead.
+    def validate_silent_login(self, request: Any) -> bool:
+        return True
+
+    def validate_silent_authorization(self, request: Any) -> bool:
+        return True
+
+    def validate_user(self, username: str, password: str, client: MNApplication, request: Any,
+                      *args: Any, **kwargs: Any) -> bool:
+        if not super().validate_user(username, password, client, request, *args, **kwargs):
+            return False
+        missing_permissions = find_missing_permissions(client, request.user)
+        if missing_permissions:
+            log_rejection("password grant", client, request.user, missing_permissions)
+            return False
+        return True
+
     def validate_refresh_token(self, refresh_token: str, client: MNApplication,
                                request: AuthenticatedHttpRequest, *args: Any, **kwargs: Any) -> bool:
         res = super().validate_refresh_token(refresh_token, client, request, *args, **kwargs)
@@ -52,11 +70,7 @@ class ClientPermissionValidator(OAuth2Validator):
             # changed
             missing_permissions = find_missing_permissions(client, request.user)
             if missing_permissions:
-                _log.warning(
-                    "Rejecting refresh token for client %s (%s): missing permissions for user %s: %s",
-                    client.name, client.client_id, request.user.identifier,
-                    ",".join(sorted([p.permission_name for p in missing_permissions if p.permission_name])),
-                )
+                log_rejection("refresh token", client, request.user, missing_permissions)
                 return False
             return True
         else:
@@ -93,7 +107,7 @@ class ClientPermissionValidator(OAuth2Validator):
                 )
             return False
 
-    def get_additional_claims(self, request) -> Dict[str, Union[str, List]]:
+    def get_additional_claims(self, request: Any) -> Dict[str, Union[str, List]]:
         claims = request.user.get_identity_claims()
         _log.debug("Adding id_token claims (%s groups)", len(claims["groups"]))
         claims.update({
@@ -103,7 +117,7 @@ class ClientPermissionValidator(OAuth2Validator):
         })
         return claims
 
-    def get_userinfo_claims(self, request):
+    def get_userinfo_claims(self, request: Any) -> Dict[str, Any]:
         cl = super().get_userinfo_claims(request)
         cl.update({
             "user_id": request.user.delivery_mailbox.address,

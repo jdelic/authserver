@@ -1,0 +1,36 @@
+{# expects "passkey", and "show_domain" if the domain isn't shown elsewhere #}
+<div class="flex flex-wrap items-center gap-2">
+    <h4 class="min-w-0 break-words text-sm font-semibold text-slate-950">{{ passkey.name }}</h4>
+    {% if not passkey.is_algorithm_enabled %}
+        <span class="badge badge-danger">Switched off, can't be used to sign in</span>
+    {% endif %}
+</div>
+<p class="mt-1 break-all text-sm text-slate-600">{{ passkey.user_name }}</p>
+<dl class="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-xs sm:flex sm:flex-wrap">
+    {% if show_domain %}
+        <div>
+            <dt class="text-slate-500">Domain</dt>
+            <dd class="mt-0.5 break-all text-slate-950">{{ passkey.rp_id }}</dd>
+        </div>
+    {% endif %}
+    <div>
+        <dt class="text-slate-500">Signature</dt>
+        <dd class="mt-0.5 text-slate-950">{{ passkey.algorithm_name }}</dd>
+    </div>
+    <div>
+        <dt class="text-slate-500">Stored in</dt>
+        <dd class="mt-0.5 text-slate-950">{{ passkey.stored_in }}</dd>
+    </div>
+    <div title="As reported by your browser and passkey provider. This isn't verified.">
+        <dt class="text-slate-500">Hardware-backed</dt>
+        <dd class="mt-0.5 text-slate-950">{{ passkey.is_hardware_backed|yesno:"Yes,No,Unknown" }}</dd>
+    </div>
+    <div>
+        <dt class="text-slate-500">Created</dt>
+        <dd class="mt-0.5 text-slate-950">{{ passkey.created_at|date:"Y-m-d" }}</dd>
+    </div>
+    <div>
+        <dt class="text-slate-500">Last used</dt>
+        <dd class="mt-0.5 text-slate-950">{% if passkey.last_used_at %}{{ passkey.last_used_at|date:"Y-m-d H:i T" }}{% else %}Never{% endif %}</dd>
+    </div>
+</dl>

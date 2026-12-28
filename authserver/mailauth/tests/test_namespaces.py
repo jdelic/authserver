@@ -577,7 +577,7 @@ class AdminTests(NamespaceFixtureMixin, TestCase):
         response = self.client.get(url)
         self.assertEqual(200, response.status_code)
         form = response.context["adminform"].form
-        data = {}  # type: Dict[str, Any]
+        data: Dict[str, Any] = {}
         for name, field in form.fields.items():
             value = form.initial.get(name, field.initial)
             if value is None or name in ("password", "last_login"):
@@ -590,6 +590,7 @@ class AdminTests(NamespaceFixtureMixin, TestCase):
             else:
                 data[name] = getattr(value, "pk", value)
         data["app_permissions"] = [perm.pk]
+        data.update({"passkeys-TOTAL_FORMS": "0", "passkeys-INITIAL_FORMS": "0"})
         response = self.client.post(url, data, follow=True)
         self.assertEqual(200, response.status_code)
         self.assertTrue(any("these have no effect: permission perm.a" in str(m)
@@ -830,7 +831,7 @@ class IdentityClaimsTests(NamespaceFixtureMixin, TestCase):
 
         request = mock.Mock(user=self.owner)
         request.client.domain = self.domain
-        claims = ClientPermissionValidator().get_additional_claims(request)
+        claims: Dict[str, Any] = ClientPermissionValidator().get_additional_claims(request)
         self.assertEqual(3605, claims.pop("exp") - claims.pop("nbf"))
         self.assertEqual({"perm.direct", "perm.group"}, set(claims.pop("scopes")))
         self.assertEqual({

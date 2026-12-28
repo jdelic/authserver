@@ -1,6 +1,6 @@
 import re
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 from urllib.parse import urlsplit
 
 from django import forms
@@ -10,6 +10,7 @@ from django.contrib.auth.forms import AuthenticationForm
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.db import transaction
 from django.utils.translation import gettext_lazy as _
+from django_stubs_ext import StrOrPromise
 
 from mailauth import namespaces
 from mailauth.forms import generate_password
@@ -48,20 +49,20 @@ class ServiceUserAwareAuthenticationMixin:
     redirect_field_name = "next"
     service_user: Optional[MNServiceUser]
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        super().__init__(*args, **kwargs)  # type: ignore[misc]
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
         self.service_user = None
 
     def allow_service_user_login(self) -> bool:
         return False
 
-    def get_blocked_login_message(self) -> str:
+    def get_blocked_login_message(self) -> StrOrPromise:
         return _("Service user credentials cannot be used here.")
 
     def get_requested_path(self) -> str:
         next_url = ""
         if hasattr(self, "data"):
-            next_url = self.data.get(self.redirect_field_name, "")  # type: ignore[assignment]
+            next_url = self.data.get(self.redirect_field_name, "")
         return urlsplit(next_url).path
 
     def clean(self) -> dict[str, str]:
@@ -87,7 +88,7 @@ class SelfServiceAuthenticationForm(ServiceUserAwareAuthenticationMixin, Authent
         ),
     )
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         add_form_control_style(self.fields["username"])
         add_form_control_style(self.fields["password"])
@@ -96,7 +97,7 @@ class SelfServiceAuthenticationForm(ServiceUserAwareAuthenticationMixin, Authent
     def allow_service_user_login(self) -> bool:
         return self.get_requested_path().startswith("/o2/")
 
-    def get_blocked_login_message(self) -> str:
+    def get_blocked_login_message(self) -> StrOrPromise:
         return _("Service user credentials cannot access the self-service portal.")
 
 
@@ -109,7 +110,7 @@ class SelfServiceAdminAuthenticationForm(ServiceUserAwareAuthenticationMixin, Ad
             raise forms.ValidationError(self.get_blocked_login_message(), code="invalid_login")
         return super().clean()
 
-    def get_blocked_login_message(self) -> str:
+    def get_blocked_login_message(self) -> StrOrPromise:
         return _("Service user credentials cannot access Django admin.")
 
 
@@ -122,7 +123,7 @@ class ModelErrorsAsNonFieldErrorsMixin:
 
     def _update_errors(self, errors: ValidationError) -> None:
         if hasattr(errors, "error_dict"):
-            remapped = {}  # type: Dict[str, List[ValidationError]]
+            remapped: Dict[str, List[ValidationError]] = {}
             for field, messages in errors.error_dict.items():
                 key = field if field in self.fields else NON_FIELD_ERRORS
                 remapped.setdefault(key, []).extend(messages)
@@ -135,11 +136,12 @@ class EmailAliasCreateForm(ModelErrorsAsNonFieldErrorsMixin, forms.ModelForm):
         model = EmailAlias
         fields = ("mailprefix", "domain")
 
-    def __init__(self, user: MNUser, *args: object, **kwargs: object) -> None:
+    def __init__(self, user: MNUser, *args: Any, **kwargs: Any) -> None:
         self.user = user
         super().__init__(*args, **kwargs)
-        self.fields["domain"].queryset = Domain.objects.order_by("name")
-        self.fields["domain"].empty_label = None
+        domain_field = cast(forms.ModelChoiceField, self.fields["domain"])
+        domain_field.queryset = Domain.objects.order_by("name")
+        domain_field.empty_label = None
         self.fields["mailprefix"].help_text = (
             "Enter the part before the @ sign. Addresses with '-' (like yourname-shop) can only be created under "
             "one of your own aliases. Mail to them reaches you anyway, so they work as labels you can block if "
@@ -151,7 +153,7 @@ class EmailAliasCreateForm(ModelErrorsAsNonFieldErrorsMixin, forms.ModelForm):
         add_form_control_style(self.fields["mailprefix"])
         add_form_control_style(self.fields["domain"])
 
-    def clean(self) -> dict[str, object]:
+    def clean(self) -> Optional[Dict[str, Any]]:
         self.instance.user = self.user
         self.instance.forward_to = None
         self.instance.blacklisted = False
@@ -172,7 +174,7 @@ class MailingListSettingsForm(forms.Form):
     addresses = forms.CharField(widget=forms.Textarea)
     new_mailfrom = forms.EmailField(required=False)
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.fields["name"].widget.attrs["placeholder"] = "Operations list"
         self.fields["addresses"].help_text = "Enter one recipient per line or separate addresses with commas."
@@ -215,7 +217,7 @@ class ServiceUserCreateForm(forms.ModelForm):
         model = MNServiceUser
         fields = ("username", "password", "description")
 
-    def __init__(self, user: MNUser, *args: object, **kwargs: object) -> None:
+    def __init__(self, user: MNUser, *args: Any, **kwargs: Any) -> None:
         self.user = user
         super().__init__(*args, **kwargs)
         self.fields["username"].initial = str(uuid.uuid4())
@@ -226,7 +228,7 @@ class ServiceUserCreateForm(forms.ModelForm):
         add_form_control_style(self.fields["password"])
         add_form_control_style(self.fields["description"])
 
-    def clean(self) -> dict[str, object]:
+    def clean(self) -> Optional[Dict[str, Any]]:
         self.instance.user = self.user
         return super().clean()
 

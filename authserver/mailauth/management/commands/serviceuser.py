@@ -2,7 +2,7 @@ import argparse
 import json
 import sys
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandParser
@@ -118,8 +118,8 @@ class Command(BaseCommand):
 
         return list(models.MNServiceUser.objects.filter(query).select_related("user"))
 
-    def _create(self, user: str, username: str = None, description: str = "", password: str = None,
-                **kwargs: Any) -> None:
+    def _create(self, user: str, username: Optional[str] = None, description: str = "",
+                password: Optional[str] = None, **kwargs: Any) -> None:
         try:
             user_obj = resolve_user(user)
         except ValueError as exc:

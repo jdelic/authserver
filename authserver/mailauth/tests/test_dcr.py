@@ -4,12 +4,11 @@ import json
 import secrets
 from datetime import timedelta
 from io import StringIO
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from django.core.cache import cache
 from django.core.management import call_command
-from django.http import HttpResponse
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -18,7 +17,7 @@ from oauth2_provider.models import get_access_token_model
 
 from mailauth import models
 from mailauth.dcr import INITIAL_ACCESS_TOKEN_SCOPE
-from mailauth.utils import generate_rsa_key
+from mailauth.utils import Key, generate_rsa_key
 
 AccessToken = get_access_token_model()
 
@@ -30,6 +29,10 @@ class DCRRegistrationTests(TestCase):
     RFC 7591/7592 Dynamic Client Registration behind an operator-minted
     initial access token, mounted at /o2/register/ (see mailauth/dcr.py).
     """
+    key: Key
+    domain: models.Domain
+    user: models.MNUser
+    alias: models.EmailAlias
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -61,8 +64,8 @@ class DCRRegistrationTests(TestCase):
             expires=timezone.now() + timedelta(days=1),
         )
 
-    def _register(self, metadata: dict, *, token: Optional[str] = None, **extra: Any) -> HttpResponse:
-        headers = {}
+    def _register(self, metadata: Dict[str, Any], *, token: Optional[str] = None, **extra: Any) -> Any:
+        headers: Dict[str, Any] = {}
         if token is not None:
             headers["HTTP_AUTHORIZATION"] = "Bearer %s" % token
         return self.client.post(
@@ -74,8 +77,8 @@ class DCRRegistrationTests(TestCase):
             **extra,
         )
 
-    def _public_metadata(self, **overrides) -> dict:
-        metadata = {
+    def _public_metadata(self, **overrides: Any) -> Dict[str, Any]:
+        metadata: Dict[str, Any] = {
             "client_name": "Test DCR Client",
             "redirect_uris": [REDIRECT_URI],
             "grant_types": ["authorization_code"],
@@ -297,7 +300,7 @@ class DCRRegistrationTests(TestCase):
         # DCR apps keep skip_authorization=False (model default), so the
         # user must explicitly consent; POST directly to the authorize
         # endpoint with allow=True as the consent form would.
-        authorize_response = self.client.post(
+        authorize_response: Any = self.client.post(
             reverse("oauth2_provider:authorize"),
             {
                 "allow": True,

@@ -47,14 +47,17 @@ Planned features
 
 Installation
 ------------
-There is no widely available Docker container available yet, but you can install
-from this repository:
+You can install from this repository:
 
 .. code-block:: shell
 
     $ git clone https://github.com/jdelic/authserver/
     $ virtualenv -p python3 .env
     $ .env/bin/pip install authserver/
+
+Run ``django-admin collectstatic`` after every install or update and then restart
+authserver. Without it, pages fail with an error 500. The Debian package already
+includes the collected files. See below for how to run ``django-admin``.
 
 
 Or for Debian 13.0 Trixie:
@@ -66,6 +69,21 @@ Or for Debian 13.0 Trixie:
     $ echo "deb [signed-by=/etc/apt/keyrings/maurusnet-archive-keyring.gpg] http://repo.maurus.net/release/trixie mn-release main" >> /etc/apt/sources.list.d/maurusnet.list
     $ apt update
     $ apt install authserver authclient
+
+
+Or as a container. The image contains no configuration, so pass it as environment
+variables. authserver connects to PostgreSQL on ``127.0.0.1``, which is why this
+example uses the host's network:
+
+.. code-block:: shell
+
+    $ docker build -f .ci/Dockerfile -t authserver .
+    $ docker run --rm --network host --env-file authserver.env authserver django-admin migrate
+    $ docker run -d --network host --env-file authserver.env authserver
+
+``authserver.env`` must contain at least ``SECRET_KEY``, ``ALLOWED_HOSTS`` and
+``DATABASE_PASSWORD``. authserver listens on port 8080. The same image can run
+``dkimsigner`` and ``mailforwarder``.
 
 
 APPCONFIG FOLDER
@@ -242,6 +260,36 @@ admin interface or ``manage.py oauth2|permissions`` and assign scopes to users
 and groups respectively. The authorization view will list the scopes for the
 user to approve unless automatic authorization is turned on for the OAuth2
 client.
+
+
+Passkeys
+--------
+Users who are not staff can log in with a passkey instead of their password. The
+password keeps working. Passkeys need HTTPS and are off by default. To use them,
+open a domain in the Django admin and set:
+
+* "Enable passkey login". Passkeys belong to a domain and can't be moved to
+  another one.
+* "Use passkeys for subdomains", if authserver runs on a subdomain, for example
+  on ``auth.example.com`` with the domain ``example.com``.
+
+Users add their passkeys on the "Passkeys" tab of the dashboard, by default up to
+5 per domain. Admins can change this limit and delete lost passkeys on the user's
+page in the Django admin.
+
+New passkeys use the first signature algorithm in this list that the user's
+device or password manager supports: ``ML-DSA-44``, ``ML-DSA-65``, ``ML-DSA-87``
+(post-quantum), ``ES384``, ``EdDSA``, ``ES256``, ``RS256``. If one of them turns
+out to be insecure, set the environment variable ``PASSKEY_DISABLED_ALGORITHMS``
+to a comma-separated list of names, for example ``ES256,RS256``. Passkeys that
+use these algorithms can't be used to log in anymore. ``manage.py passkeys
+algorithms`` shows how many users that affects.
+
+Passkey requests are rate-limited, like the other login endpoints. By default,
+every gunicorn worker counts on its own, so with two workers up to twice as many
+requests are possible. For exact limits, set ``CACHE_URL`` to a cache that all
+workers share. Login requests are counted per client IP address. If authserver
+only sees the address of your reverse proxy, all users share these limits.
 
 
 Docker Auth

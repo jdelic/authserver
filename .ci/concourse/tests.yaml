@@ -1,0 +1,49 @@
+platform: linux
+
+
+# the tests need a PostgreSQL server, which runs in the same container
+image_resource:
+    type: docker-image
+    source:
+        repository: postgres
+        tag: '19-trixie'
+
+
+inputs:
+    - name: authserver
+
+
+params:
+    SECRET_KEY: secretsekrit
+    DJANGO_SETTINGS_MODULE: authserver.settings
+    DATABASE_NAME: authserver
+    DATABASE_USER: authserver
+    DATABASE_PASSWORD: authserver
+    AUTHSERVER_ENTITY_NAME: maurus.networks
+    AUTHSERVER_ENTITY_LOGO: /static/mn.png
+
+
+run:
+    path: /bin/bash
+    args:
+        - -c
+        - |
+            set -eo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get -q update
+            apt-get --no-install-recommends -q -y -o DPkg::Options::=--force-confold \
+                -o DPkg::Options::=--force-confdef install \
+                ca-certificates python3 virtualenv nodejs npm
+            install -d -o postgres -g postgres /tmp/postgres
+            gosu postgres initdb -D /tmp/postgres/data
+            gosu postgres pg_ctl -D /tmp/postgres/data -l /tmp/postgres/log -w start
+            gosu postgres psql -v ON_ERROR_STOP=1 \
+                -c "CREATE USER authserver WITH CREATEDB LOGIN PASSWORD 'authserver'" \
+                -c "CREATE DATABASE authserver OWNER authserver"
+            virtualenv .env
+            cd authserver
+            npm ci
+            npm run build:css
+            ../.env/bin/pip install -e .
+            ../.env/bin/django-admin collectstatic --noinput
+            ../.env/bin/django-admin test authserver.tests mailauth.tests passkeys.tests

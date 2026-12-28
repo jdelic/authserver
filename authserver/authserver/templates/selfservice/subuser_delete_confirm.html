@@ -19,6 +19,9 @@
                 {% if email_agent_token_count %}
                     <li>{{ email_agent_token_count }} email agent token{{ email_agent_token_count|pluralize }}</li>
                 {% endif %}
+                {% if passkey_count %}
+                    <li>{{ passkey_count }} passkey{{ passkey_count|pluralize }}</li>
+                {% endif %}
                 <li>all sessions and application tokens of this login</li>
             </ul>
 

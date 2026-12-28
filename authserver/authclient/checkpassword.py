@@ -74,7 +74,7 @@ def validate(url: str, username: str, password: Optional[str], jwtkeyfile: str, 
 
     # if we get a X509 certificate, convert it to a public key that can then be deserialized by pyjwt
     if jwtkey.startswith("-----BEGIN CERTIFICATE"):
-        cert = x509.load_pem_x509_certificate(jwtkey.encode("ascii"), backend=default_backend())  # type: Certificate
+        cert: Certificate = x509.load_pem_x509_certificate(jwtkey.encode("ascii"), backend=default_backend())
         pk = cert.public_key()
         jwtkey = pk.public_bytes(encoding=serialization.Encoding.PEM,
                                  format=serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
@@ -114,8 +114,8 @@ def validate(url: str, username: str, password: Optional[str], jwtkeyfile: str, 
     return False
 
 
-def loadkey(url: str, domain: str=None, jwtkeyfile: str=None, response_format: str="pubkey", check: bool=False,
-            validate_ssl: Union[bool, str]=True) -> None:
+def loadkey(url: str, domain: Optional[str]=None, jwtkeyfile: Optional[str]=None, response_format: str="pubkey",
+            check: bool=False, validate_ssl: Union[bool, str]=True) -> None:
     if jwtkeyfile and jwtkeyfile != "-":
         if os.path.exists(jwtkeyfile):
             sys.stderr.write("Path %s already exists. Doing nothing.\n" % jwtkeyfile)
