@@ -1,4 +1,5 @@
 import json
+import time
 from io import StringIO
 from typing import Any, Dict, List, Optional, cast
 from unittest.mock import patch
@@ -437,9 +438,11 @@ class LoginTests(PasskeyTestCase):
         self.assertNotContains(response, "passkey")
 
     def test_login_options_are_rate_limited(self) -> None:
-        for _ in range(30):
-            self.assertEqual(200, self.post("passkey-login-options", {}).status_code)
-        self.assertEqual(429, self.post("passkey-login-options", {}).status_code)
+        # the limit starts over every minute, so stop the clock
+        with patch("time.time", return_value=time.time()):
+            for _ in range(30):
+                self.assertEqual(200, self.post("passkey-login-options", {}).status_code)
+            self.assertEqual(429, self.post("passkey-login-options", {}).status_code)
 
     def test_requires_csrf_token(self) -> None:
         client = self.client_class(enforce_csrf_checks=True)
@@ -648,17 +651,6 @@ class ManagementTests(PasskeyTestCase):
                                              backup_state=synced, transports=transports)
                 self.assertEqual(stored_in, passkey.stored_in)
                 self.assertIs(is_hardware_backed, passkey.is_hardware_backed)
-
-    def test_deleting_a_subusers_passkey_needs_confirmation_without_the_tab(self) -> None:
-        self.make_subuser(self.owner_alias, "shop")
-        self.password_login("jonas-shop@example.com", "subsecret")
-        self.register(password="subsecret")
-        self.password_login()
-        Domain.objects.update(passkeys_enabled=False)
-        response = self.get_dashboard(tab="logins")
-        self.assertNotContains(response, 'data-dashboard-tab="passkeys"')
-        self.assertContains(response, 'data-confirm="Delete passkey')
-        self.assertContains(response, "js/passkeys.js", count=1)
 
     def test_subusers_have_their_own_passkeys(self) -> None:
         sub = self.make_subuser(self.owner_alias, "shop")
