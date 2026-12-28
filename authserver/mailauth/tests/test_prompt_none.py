@@ -82,4 +82,4 @@ class PromptNoneTests(TestCase):
 
     def test_without_prompt_the_user_sees_the_consent_page(self) -> None:
         self.client.force_login(self.user)
-        self.assertContains(self.authorize(prompt=""), "Authorize client?")
+        self.assertTemplateUsed(self.authorize(prompt=""), "oauth2_provider/authorize.html")
