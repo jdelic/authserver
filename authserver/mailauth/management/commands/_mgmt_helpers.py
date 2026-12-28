@@ -1,5 +1,4 @@
 import sys
-import uuid
 from typing import Optional, Tuple
 
 from django.core.exceptions import ValidationError
@@ -43,22 +42,6 @@ def resolve_mailing_list(list_ref: str) -> models.MailingList:
         raise ValueError("Mailing list not found: %s" % list_ref)
     if count > 1:
         raise ValueError("Mailing list selector is ambiguous: %s" % list_ref)
-    return qs.get()
-
-
-def resolve_service_user(service_user_ref: str) -> models.MNServiceUser:
-    try:
-        parsed_uuid = uuid.UUID(service_user_ref)
-    except ValueError:
-        qs = models.MNServiceUser.objects.filter(username=service_user_ref)
-    else:
-        qs = models.MNServiceUser.objects.filter(pk=parsed_uuid)
-
-    count = qs.count()
-    if count == 0:
-        raise ValueError("Service user not found: %s" % service_user_ref)
-    if count > 1:
-        raise ValueError("Service user selector is ambiguous: %s" % service_user_ref)
     return qs.get()
 
 

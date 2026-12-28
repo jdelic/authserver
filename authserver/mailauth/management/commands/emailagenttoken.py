@@ -1,7 +1,7 @@
 import argparse
 import json
 import sys
-from typing import Any
+from typing import Any, Optional
 
 from django.core.management.base import BaseCommand, CommandParser
 
@@ -92,7 +92,7 @@ class Command(BaseCommand):
 
     def _emit_validation_result(
         self,
-        token: models.EmailAgentAuthToken | None,
+        token: Optional[models.EmailAgentAuthToken],
         *,
         valid: bool,
         format: str,
@@ -121,7 +121,7 @@ class Command(BaseCommand):
         else:
             self.stdout.write(raw_token)
 
-    def _list(self, user: str | None = None, format: str = "table", **kwargs: Any) -> None:
+    def _list(self, user: Optional[str] = None, format: str = "table", **kwargs: Any) -> None:
         queryset = models.EmailAgentAuthToken.objects.select_related("creator").order_by("-created_at")
         if user is not None:
             try:
@@ -164,7 +164,7 @@ class Command(BaseCommand):
             self.stderr.write(self.style.SUCCESS("Email agent auth token is burned."))
         sys.exit(0)
 
-    def _cleanup(self, user: str | None = None, approved: bool = False, **kwargs: Any) -> None:
+    def _cleanup(self, user: Optional[str] = None, approved: bool = False, **kwargs: Any) -> None:
         queryset = models.EmailAgentAuthToken.objects.select_related("creator").filter(burned=True).order_by("-created_at")
         if user is not None:
             try:

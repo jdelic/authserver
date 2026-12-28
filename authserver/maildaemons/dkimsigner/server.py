@@ -7,7 +7,7 @@ import sys
 import os
 
 from types import FrameType
-from typing import Tuple, Sequence, Any, Union, Optional
+from typing import Dict, List, Tuple, Sequence, Any, Union, Optional
 from concurrent.futures import ThreadPoolExecutor as Pool
 
 import dkim
@@ -32,7 +32,7 @@ class DKIMSignerServer(SaneSMTPServer):
     # ** must be thread-safe, don't modify shared state,
     # _log should be thread-safe as stated by the docs. Django ORM should be as well.
     def _process_message(self, peer: AddressTuple, helo_name: str, mailfrom: str,
-                         rcpttos: Sequence[str], data: bytes) -> Optional[str]:
+                         rcpttos: Sequence[str], data: bytes) -> str:
         # we can't import the Domain model before Django has been initialized
         from mailauth.models import Domain
 
@@ -75,14 +75,14 @@ class DKIMSignerServer(SaneSMTPServer):
         return ret
 
     async def handle_DATA(self, server: SMTP, session: Session, envelope: Envelope, *args: Any,
-                          **kwargs: Any) -> Optional[bytes]:
+                          **kwargs: Any) -> bytes:
         future = pool.submit(DKIMSignerServer._process_message, self, session.peer, session.host_name,
                              envelope.mail_from, envelope.rcpt_tos, envelope.original_content)
         return future.result().encode("utf-8")
 
 
 def run(_args: argparse.Namespace) -> None:
-    network_mapping = []  # type: List[Dict[str, Union[str, int]]]
+    network_mapping: List[Dict[str, Any]] = []
 
     for nm in _args.network_mapping:
         try:

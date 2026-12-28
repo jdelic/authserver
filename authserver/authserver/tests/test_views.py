@@ -1,3 +1,5 @@
+from typing import Any, cast
+
 from django.contrib.auth import SESSION_KEY
 from django.test import TestCase
 from django.test.utils import override_settings
@@ -163,11 +165,12 @@ class SelfServiceViewTests(TestCase):
         models.Domain.objects.create(name="alpha.example")
 
         form = EmailAliasCreateForm(self.user)
+        domain_field = cast(Any, form.fields["domain"])
         self.assertEqual(
             ["alpha.example", "example.com", "zeta.example"],
-            list(form.fields["domain"].queryset.values_list("name", flat=True)),
+            list(domain_field.queryset.values_list("name", flat=True)),
         )
-        self.assertIsNone(form.fields["domain"].empty_label)
+        self.assertIsNone(domain_field.empty_label)
         self.assertEqual("8", form.fields["domain"].widget.attrs["size"])
 
         self.client.force_login(self.user)
@@ -257,8 +260,9 @@ class SelfServiceViewTests(TestCase):
         self.assertRedirects(convert_response, f"{reverse('selfservice-dashboard')}?tab=mailing-lists")
         self.secondary_alias.refresh_from_db()
         self.assertIsNone(self.secondary_alias.user)
-        self.assertEqual(self.user, self.secondary_alias.forward_to.owner)
-        self.assertEqual(["ops@example.net", "alerts@example.net"], self.secondary_alias.forward_to.addresses)
+        mailing_list = cast(models.MailingList, self.secondary_alias.forward_to)
+        self.assertEqual(self.user, mailing_list.owner)
+        self.assertEqual(["ops@example.net", "alerts@example.net"], mailing_list.addresses)
 
         back_response = self.client.post(
             reverse("selfservice-mailing-list-convert-alias", args=[self.secondary_alias.id]),
