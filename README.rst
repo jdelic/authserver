@@ -47,8 +47,7 @@ Planned features
 
 Installation
 ------------
-There is no widely available Docker container available yet, but you can install
-from this repository:
+You can install from this repository:
 
 .. code-block:: shell
 
@@ -70,6 +69,21 @@ Or for Debian 13.0 Trixie:
     $ echo "deb [signed-by=/etc/apt/keyrings/maurusnet-archive-keyring.gpg] http://repo.maurus.net/release/trixie mn-release main" >> /etc/apt/sources.list.d/maurusnet.list
     $ apt update
     $ apt install authserver authclient
+
+
+Or as a container. The image contains no configuration, so pass it as environment
+variables. authserver connects to PostgreSQL on ``127.0.0.1``, which is why this
+example uses the host's network:
+
+.. code-block:: shell
+
+    $ docker build -f .ci/Dockerfile -t authserver .
+    $ docker run --rm --network host --env-file authserver.env authserver django-admin migrate
+    $ docker run -d --network host --env-file authserver.env authserver
+
+``authserver.env`` must contain at least ``SECRET_KEY``, ``ALLOWED_HOSTS`` and
+``DATABASE_PASSWORD``. authserver listens on port 8080. The same image can run
+``dkimsigner`` and ``mailforwarder``.
 
 
 APPCONFIG FOLDER
