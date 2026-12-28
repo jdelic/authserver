@@ -282,8 +282,9 @@ class Command(BaseCommand):
 
         domain_edit = subparsers.add_parser("edit", help="Edit domains")
         domain_edit.add_argument("--jwt-allow-subdomain-signing", dest="jwt_allow_subdomain_signing",
-                                 type=true_or_false, metavar="{true,false}", default=True,
-                                 help="Allow or disallow this domain's JWT signing key to be used for subdomains")
+                                 type=true_or_false, metavar="{true,false}", default=None,
+                                 help="Allow or disallow this domain's JWT signing key to be used for subdomains "
+                                      "(Default: don't change it)")
         domain_edit.add_argument("--redirect-all-email-to", dest="redirect_to", metavar="FQDN",
                                  help="Redirect all email sent to this domain to FQDN")
         domain_edit.add_argument("--remove-key", dest="remove_keys", choices=KEY_CHOICES, action="append", default=[],
