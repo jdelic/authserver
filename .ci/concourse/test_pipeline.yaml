@@ -33,8 +33,12 @@ jobs:
                 no_get: true
                 params:
                     state: pending
-          - task: run-mypy
-            file: authserver/.ci/concourse/mypy.yaml
+          # run both, even if one of them fails
+          - in_parallel:
+                - task: run-mypy
+                  file: authserver/.ci/concourse/mypy.yaml
+                - task: run-tests
+                  file: authserver/.ci/concourse/tests.yaml
       on_success:
           try:
               put: github-status
