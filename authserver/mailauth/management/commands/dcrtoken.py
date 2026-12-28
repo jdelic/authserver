@@ -59,7 +59,8 @@ class Command(BaseCommand):
         else:
             expires = timezone.now() + timedelta(days=expires_days)
 
-        raw_token = secrets.token_urlsafe(32)
+        # hex, because `revoke` would read a prefix that starts with "-" as an option
+        raw_token = secrets.token_hex(32)
         AccessToken.objects.create(
             application=None,
             user=None,
