@@ -1,5 +1,8 @@
 import json
 
+from datetime import datetime
+from typing import cast
+
 from django.test import TestCase
 from django.urls import reverse
 
@@ -77,7 +80,7 @@ class EmailAgentAuthTokenTests(TestCase):
                     "primary_email": "alice@example.com",
                 },
                 "token_hint": token.token_hint,
-                "used_at": models.EmailAgentAuthToken.objects.get(pk=token.pk).used_at.isoformat(),
+                "used_at": cast(datetime, models.EmailAgentAuthToken.objects.get(pk=token.pk).used_at).isoformat(),
             },
         )
 

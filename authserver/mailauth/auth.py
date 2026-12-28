@@ -6,6 +6,7 @@ from django.contrib.auth import hashers
 from django.core.exceptions import ValidationError
 from django.http import HttpRequest
 from django.utils.translation import gettext_lazy as _
+from django_stubs_ext import StrOrPromise
 
 from mailauth.models import Domain, EmailAlias, MNUser, MNServiceUser
 # noinspection PyUnresolvedReferences
@@ -83,7 +84,7 @@ class UnixCryptCompatibleSHA256Hasher(hashers.BasePasswordHasher):
         """
         return sha256_crypt.encrypt(password, salt=salt, rounds=UnixCryptCompatibleSHA256Hasher.rounds)
 
-    def safe_summary(self, encoded: str) -> Dict[str, str]:
+    def safe_summary(self, encoded: str) -> Dict[StrOrPromise, str]:
         """
         Returns a summary of safe values
 
@@ -119,7 +120,8 @@ class UnixCryptCompatibleSHA256Hasher(hashers.BasePasswordHasher):
 
 
 class MNUserAuthenticationBackend(object):
-    def authenticate(self, request: HttpRequest, username: str=None, password: str=None) -> Optional[MNUser]:
+    def authenticate(self, request: HttpRequest, username: Optional[str]=None,
+                     password: Optional[str]=None) -> Optional[MNUser]:
         # the argument names must be 'username' and 'password' because the authenticator interface is tightly coupled
         # to the parameter names between login forms and authenticators
 

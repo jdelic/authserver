@@ -55,8 +55,8 @@ class RequiredPermissionTests(TestCase):
 
     def test_with_consent_page(self) -> None:
         self.assertBlocked()
-        response = self.client.post(reverse("oauth2_provider:authorize"), {**self.params, "allow": "true"},
-                                    secure=True)
+        response: Any = self.client.post(reverse("oauth2_provider:authorize"), {**self.params, "allow": "true"},
+                                         secure=True)
         self.assertEqual(["access_denied"], parse_qs(urlsplit(response.url).query)["error"])
         self.assertFalse(Grant.objects.exists())
 

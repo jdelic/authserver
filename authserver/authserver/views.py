@@ -51,7 +51,7 @@ class JWTPublicKeyView(View):
                                                          content_type="application/json"))
 
         try:
-            key = import_rsa_key(req_domain.jwtkey)  # type: ignore  # mypy doesn't see import_key for some reason
+            key = import_rsa_key(req_domain.jwtkey)
         except ValueError as e:
             raise InvalidKeyRequest(HttpResponseNotFound('{"error": "Domain is not JWT enabled"}',
                                                          content_type="application/json")) from e
@@ -69,7 +69,7 @@ class JWTPublicKeyView(View):
                                                          content_type="application/json"))
 
         try:
-            key = import_rsa_key(reg.domain.jwtkey)  # type: ignore  # mypy doesn't see import_key for some reason
+            key = import_rsa_key(reg.domain.jwtkey)
         except ValueError as e:
             raise InvalidKeyRequest(HttpResponseNotFound('{"error": "Domain is not JWT enabled"}',
                                                          content_type="application/json")) from e

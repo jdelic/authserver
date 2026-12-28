@@ -47,12 +47,9 @@ jobs:
                   npm run build:css
                   python -m pip install --upgrade pip wheel
                   pip install -e .
-                  pip install mypy typing-extensions django-stubs types-cryptography types-requests types-jwt
-#            - name: Run Mypy
-#              run: >
-#                  mypy --ignore-missing-imports --install-types --non-interactive
-#                  --follow-imports=skip --disallow-untyped-calls --disallow-untyped-defs
-#                  authserver
+                  pip install mypy==2.5.0
+            - name: Run Mypy
+              run: mypy authserver
             - name: Set up PostgreSQL
               env:
                   PGHOST: 127.0.0.1

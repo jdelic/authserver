@@ -1,4 +1,7 @@
 """Custom OAuthLib request/response glue for authserver."""
+from typing import Any, Dict, Optional, Tuple
+
+from django.http import HttpRequest
 from oauth2_provider.oauth2_backends import OAuthLibCore, _add_iss_to_redirect
 from oauth2_provider.settings import oauth2_settings
 
@@ -12,7 +15,8 @@ class MNOAuthLibCore(OAuthLibCore):
     settings) cannot derive path-component multi-tenant issuers.
     """
 
-    def create_authorization_response(self, request, scopes, credentials, allow):
+    def create_authorization_response(self, request: HttpRequest, scopes: str, credentials: Dict[str, Any],
+                                      allow: bool) -> Tuple[Optional[str], Dict[str, str], str, int]:
         uri, headers, body, status = super().create_authorization_response(
             request, scopes, credentials, allow
         )

@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import secrets
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from django.test import TestCase
@@ -10,7 +11,7 @@ from jwcrypto import jwk, jwt
 from oauth2_provider.models import RefreshToken
 
 from mailauth import models
-from mailauth.utils import generate_rsa_key
+from mailauth.utils import Key, generate_rsa_key
 
 
 CLIENT_SECRET = "sekrit-test-client-secret"
@@ -23,6 +24,11 @@ class OIDCAuthorizationCodeFlowTests(TestCase):
     authorization code + PKCE, RS256 ID token signing with the Domain JWT key and
     refresh token handling (checksum-based lookup since django-oauth-toolkit 3.4.0).
     """
+    key: Key
+    domain: models.Domain
+    user: models.MNUser
+    alias: models.EmailAlias
+    app: models.MNApplication
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -56,7 +62,7 @@ class OIDCAuthorizationCodeFlowTests(TestCase):
             .decode("ascii")
         )
         self.client.force_login(self.user)
-        response = self.client.get(
+        response: Any = self.client.get(
             reverse("oauth2_provider:authorize"),
             {
                 "response_type": "code",

@@ -17,11 +17,17 @@ from mailauth.models import Domain
 KEY_CHOICES = ["jwt", "dkim"]
 
 
+def true_or_false(value: str) -> bool:
+    if value not in ("true", "false"):
+        raise argparse.ArgumentTypeError("must be 'true' or 'false', not %r" % value)
+    return value == "true"
+
+
 class Command(BaseCommand):
     requires_migrations_checks = True
 
-    def _create(self, domain: str, create_keys: List[str] = None, dkim_selector: str = "", redirect_to: str = "",
-                jwt_allow_subdomain_signing: str = "false", **kwargs: Any) -> None:
+    def _create(self, domain: str, create_keys: Optional[List[str]] = None, dkim_selector: str = "",
+                redirect_to: str = "", jwt_allow_subdomain_signing: bool = False, **kwargs: Any) -> None:
         try:
             domobj = Domain.objects.get(name__iexact=domain)
         except Domain.DoesNotExist:
@@ -43,9 +49,9 @@ class Command(BaseCommand):
 
         sys.stderr.write("Domain %s created\n" % domain)
 
-    def _edit(self, domain: str, create_keys: List[str] = None, remove_keys: List[str] = None,
+    def _edit(self, domain: str, create_keys: Optional[List[str]] = None, remove_keys: Optional[List[str]] = None,
               dkim_selector: str = "", redirect_to: str = "", overwrite: bool = False,
-              jwt_allow_subdomain_signing: bool = False, **kwargs: Any) -> None:
+              jwt_allow_subdomain_signing: Optional[bool] = None, **kwargs: Any) -> None:
         try:
             domobj = Domain.objects.get(name__iexact=domain)
         except Domain.DoesNotExist:
@@ -83,9 +89,9 @@ class Command(BaseCommand):
                 sys.stderr.write("DKIM key for domain %s already exists and --overwrite not specified\n" % domain)
 
         if "jwt" in remove_keys:
-            domobj.jwtkey = None
+            domobj.jwtkey = ""
         if "dkim" in remove_keys:
-            domobj.dkimkey = None
+            domobj.dkimkey = ""
 
         if dkim_selector:
             domobj.dkimselector = dkim_selector
@@ -93,8 +99,8 @@ class Command(BaseCommand):
         if redirect_to:
             domobj.redirect_to = redirect_to
 
-        if jwt_allow_subdomain_signing:
-            domobj.jwt_subdomains = jwt_allow_subdomain_signing == "true"
+        if jwt_allow_subdomain_signing is not None:
+            domobj.jwt_subdomains = jwt_allow_subdomain_signing
 
         domobj.save()
         sys.stderr.write("Domain %s edited\n" % domain)
@@ -276,7 +282,7 @@ class Command(BaseCommand):
 
         domain_edit = subparsers.add_parser("edit", help="Edit domains")
         domain_edit.add_argument("--jwt-allow-subdomain-signing", dest="jwt_allow_subdomain_signing",
-                                 choices=["true", "false"], default="true",
+                                 type=true_or_false, metavar="{true,false}", default=True,
                                  help="Allow or disallow this domain's JWT signing key to be used for subdomains")
         domain_edit.add_argument("--redirect-all-email-to", dest="redirect_to", metavar="FQDN",
                                  help="Redirect all email sent to this domain to FQDN")
