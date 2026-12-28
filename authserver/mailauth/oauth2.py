@@ -107,7 +107,7 @@ class ClientPermissionValidator(OAuth2Validator):
                 )
             return False
 
-    def get_additional_claims(self, request) -> Dict[str, Union[str, List]]:
+    def get_additional_claims(self, request: Any) -> Dict[str, Union[str, List]]:
         claims = request.user.get_identity_claims()
         _log.debug("Adding id_token claims (%s groups)", len(claims["groups"]))
         claims.update({
@@ -117,7 +117,7 @@ class ClientPermissionValidator(OAuth2Validator):
         })
         return claims
 
-    def get_userinfo_claims(self, request):
+    def get_userinfo_claims(self, request: Any) -> Dict[str, Any]:
         cl = super().get_userinfo_claims(request)
         cl.update({
             "user_id": request.user.delivery_mailbox.address,

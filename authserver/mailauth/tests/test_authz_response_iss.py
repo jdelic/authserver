@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import secrets
+from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from django.test import TestCase
@@ -9,7 +10,7 @@ from django.urls import reverse
 from oauth2_provider.settings import oauth2_settings
 
 from mailauth import models
-from mailauth.utils import generate_rsa_key
+from mailauth.utils import Key, generate_rsa_key
 
 
 CLIENT_SECRET = "sekrit-test-client-secret"
@@ -22,6 +23,12 @@ class RFC9207AuthzResponseIssTests(TestCase):
     RFC 9207 `iss` authorization-response parameter tests. Reuses the
     domain/user/app setup pattern from test_oauth2_oidc.py.
     """
+    key: Key
+    domain: models.Domain
+    user: models.MNUser
+    alias: models.EmailAlias
+    app: models.MNApplication
+    app_with_iss_redirect: models.MNApplication
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -59,7 +66,8 @@ class RFC9207AuthzResponseIssTests(TestCase):
             hash_client_secret=False,
         )
 
-    def _authorize(self, app, redirect_uri, code_verifier: str, state: "str | None" = None):
+    def _authorize(self, app: models.MNApplication, redirect_uri: str, code_verifier: str,
+                   state: Optional[str] = None) -> Any:
         code_challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
             .rstrip(b"=")
@@ -78,7 +86,8 @@ class RFC9207AuthzResponseIssTests(TestCase):
             params["state"] = state
         return self.client.get(reverse("oauth2_provider:authorize"), params, secure=True)
 
-    def _redeem_code(self, app, code: str, redirect_uri: str, code_verifier: str) -> dict:
+    def _redeem_code(self, app: models.MNApplication, code: str, redirect_uri: str,
+                     code_verifier: str) -> Dict[str, Any]:
         response = self.client.post(
             reverse("oauth2_provider:token"),
             {

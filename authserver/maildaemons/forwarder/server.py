@@ -46,7 +46,7 @@ class ForwarderServer(SaneSMTPServer):
     # ** must be thread-safe, don't modify shared state,
     # _log should be thread-safe as stated by the docs. Django ORM should be as well.
     def _process_message(self, peer: AddressTuple, helo_name: str, mailfrom: str,
-                         rcpttos: Sequence[str], data: bytes) -> Optional[str]:
+                         rcpttos: Sequence[str], data: bytes) -> str:
         # we can't import the Domain model before Django has been initialized
         from mailauth.models import EmailAlias, Domain
 
@@ -55,7 +55,7 @@ class ForwarderServer(SaneSMTPServer):
         remaining_rcpttos = list(rcpttos)  # ensure that new_rcpttos is a mutable list
         combined_rcptto = {}  # type: Dict[str, List[str]]  # { new_mailfrom: [recipients] }
 
-        def add_rcptto(mfrom: str, rcpt: Union[str, List]) -> None:
+        def add_rcptto(mfrom: str, rcpt: Union[str, List[str]]) -> None:
             if mfrom in combined_rcptto:
                 if isinstance(rcpt, list):
                     combined_rcptto[mfrom] += rcpt
@@ -112,7 +112,7 @@ class ForwarderServer(SaneSMTPServer):
             # follow the same path like the stored procedure authserver_resolve_alias(...)
             if "-" in rcptuser:
                 # convert the first - to a +
-                user_mailprefix = "%s+%s" % tuple(rcptuser.split("-", 1))  # type: ignore
+                user_mailprefix = "%s+%s" % tuple(rcptuser.split("-", 1))
             else:
                 user_mailprefix = rcptuser
 
@@ -198,7 +198,7 @@ class ForwarderServer(SaneSMTPServer):
         return "250 Processing complete."
 
     async def handle_DATA(self, server: SMTP, session: Session, envelope: Envelope, *args: Any,
-                          **kwargs: Any) -> Optional[str]:
+                          **kwargs: Any) -> bytes:
         future = pool.submit(ForwarderServer._process_message, self, session.peer, session.host_name,
                              envelope.mail_from, envelope.rcpt_tos, envelope.original_content)
         return future.result().encode("utf-8")

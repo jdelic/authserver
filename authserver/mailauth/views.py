@@ -229,7 +229,7 @@ class FakeUserInfoView(ProtectedResourceView):
 _AuthRequest = NamedTuple(
     "_AuthRequest", [
         ("username", str),
-        ("password", str),
+        ("password", Optional[str]),
         ("scopes", List[str]),
     ]
 )
@@ -243,7 +243,7 @@ class UserLoginAPIView(JWTViewHelperMixin, View):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
 
-    def _parse_basic_auth(self, request: HttpRequest) -> "_AuthRequest | None":
+    def _parse_basic_auth(self, request: HttpRequest) -> Optional[_AuthRequest]:
         auth_header = request.headers.get("Authorization")
         if not auth_header:
             return None

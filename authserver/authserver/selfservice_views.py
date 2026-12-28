@@ -4,12 +4,13 @@ from urllib.parse import parse_qs, urlsplit
 
 from django.contrib import messages
 from django.contrib.auth import logout
+from django.contrib.auth.forms import AuthenticationForm
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import LoginView
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import QuerySet
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.cache import add_never_cache_headers
@@ -21,6 +22,7 @@ from authserver.selfservice_forms import EmailAliasCreateForm, MailingListSettin
 from mailauth import namespaces
 from mailauth.forms import generate_password
 from mailauth.models import EmailAlias, EmailAgentAuthToken, MailingList, MNServiceUser, MNUser
+from mailauth.utils import AuthenticatedHttpRequest
 from passkeys.models import WebAuthnCredential
 from passkeys.rp import LOGIN_ALIAS_SESSION_KEY, PasskeysUnavailable, RelyingParty, resolve_rp
 
@@ -253,7 +255,7 @@ class SelfServiceAccessMixin(LoginRequiredMixin):
     # Views have to opt in to be usable by sub-users, who can't manage aliases, mailing lists or sub-users.
     subuser_allowed = False
 
-    def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+    def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponseBase:
         if request.session.get(SERVICE_USER_SESSION_KEY):
             messages.error(
                 request,
@@ -313,7 +315,8 @@ class SelfServiceLoginView(AuthPageContextMixin, LoginView):
     def get_success_url(self) -> str:
         return get_login_redirect_url(self.request, self.get_redirect_url())
 
-    def form_valid(self, form: SelfServiceAuthenticationForm) -> HttpResponse:
+    def form_valid(self, form: AuthenticationForm) -> HttpResponse:
+        form = cast(SelfServiceAuthenticationForm, form)
         response = super().form_valid(form)
         if form.service_user is not None:
             self.request.session[SERVICE_USER_SESSION_KEY] = True
@@ -331,7 +334,7 @@ class SelfServiceLogoutView(View):
 
 
 class EmailAliasCreateView(SelfServiceAccessMixin, DashboardContextMixin, View):
-    def post(self, request: HttpRequest) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest) -> HttpResponse:
         form = EmailAliasCreateForm(request.user, request.POST)
         if form.is_valid():
             alias = form.save()
@@ -360,7 +363,7 @@ class NamespaceDeletion:
 
 
 class EmailAliasActionMixin(SelfServiceAccessMixin):
-    def get_owned_alias(self, alias_id: int, request: HttpRequest, lock: bool = False) -> EmailAlias:
+    def get_owned_alias(self, alias_id: int, request: AuthenticatedHttpRequest, lock: bool = False) -> EmailAlias:
         aliases = EmailAlias.objects.select_related("domain")
         if lock:
             aliases = aliases.select_for_update(of=("self",))
@@ -381,7 +384,7 @@ class EmailAliasActionMixin(SelfServiceAccessMixin):
         )
         return subusers, owner_aliases
 
-    def is_confirmed(self, request: HttpRequest, deletions: list[NamespaceDeletion]) -> bool:
+    def is_confirmed(self, request: AuthenticatedHttpRequest, deletions: list[NamespaceDeletion]) -> bool:
         needed = {key for deletion in deletions for key in deletion.confirmation_keys}
         return needed <= set(request.POST.getlist("confirmed"))
 
@@ -389,7 +392,7 @@ class EmailAliasActionMixin(SelfServiceAccessMixin):
 class EmailAliasBlockToggleView(EmailAliasActionMixin, View):
     blacklisted = True
 
-    def post(self, request: HttpRequest, alias_id: int) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_alias(alias_id, request)
         alias.blacklisted = self.blacklisted
         alias.save(update_fields=["blacklisted"])
@@ -402,7 +405,7 @@ class EmailAliasDeleteView(EmailAliasActionMixin, View):
     template_name = "selfservice/alias_delete_confirm.html"
 
     @transaction.atomic
-    def post(self, request: HttpRequest, alias_id: int) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         # the lock keeps new sub-users out of the namespace until the alias is deleted
         alias = self.get_owned_alias(alias_id, request, lock=True)
         if request.user.delivery_mailbox_id == alias.id:
@@ -427,7 +430,7 @@ class EmailAliasDeleteView(EmailAliasActionMixin, View):
 
 class EmailAliasBulkActionView(EmailAliasActionMixin, View):
     @transaction.atomic
-    def post(self, request: HttpRequest) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest) -> HttpResponse:
         action = request.POST.get("action", "")
         alias_ids: list[int] = []
         for value in request.POST.getlist("alias_ids"):
@@ -521,14 +524,14 @@ class EmailAliasBulkActionView(EmailAliasActionMixin, View):
 class MailingListBaseView(SelfServiceAccessMixin, View):
     template_name = "selfservice/mailing_list_form.html"
 
-    def get_owned_user_alias(self, request: HttpRequest, alias_id: int) -> EmailAlias:
+    def get_owned_user_alias(self, request: AuthenticatedHttpRequest, alias_id: int) -> EmailAlias:
         return get_object_or_404(
             EmailAlias.objects.select_related("domain", "forward_to"),
             pk=alias_id,
             user=request.user,
         )
 
-    def get_owned_mailing_list_alias(self, request: HttpRequest, alias_id: int) -> EmailAlias:
+    def get_owned_mailing_list_alias(self, request: AuthenticatedHttpRequest, alias_id: int) -> EmailAlias:
         return get_object_or_404(
             EmailAlias.objects.select_related("domain", "forward_to"),
             pk=alias_id,
@@ -537,7 +540,7 @@ class MailingListBaseView(SelfServiceAccessMixin, View):
 
     def render_form(
         self,
-        request: HttpRequest,
+        request: AuthenticatedHttpRequest,
         alias: EmailAlias,
         form: MailingListSettingsForm,
         page_title: str,
@@ -556,7 +559,7 @@ class MailingListBaseView(SelfServiceAccessMixin, View):
 
 
 class EmailAliasConvertToMailingListView(MailingListBaseView):
-    def get(self, request: HttpRequest, alias_id: int) -> HttpResponse:
+    def get(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_user_alias(request, alias_id)
         if request.user.delivery_mailbox_id == alias.id:
             messages.error(request, "You cannot convert your primary delivery alias into a mailing list.")
@@ -567,7 +570,7 @@ class EmailAliasConvertToMailingListView(MailingListBaseView):
         })
         return self.render_form(request, alias, form, "Convert Alias To Mailing List")
 
-    def post(self, request: HttpRequest, alias_id: int) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_user_alias(request, alias_id)
         if request.user.delivery_mailbox_id == alias.id:
             messages.error(request, "You cannot convert your primary delivery alias into a mailing list.")
@@ -602,18 +605,18 @@ class EmailAliasConvertToMailingListView(MailingListBaseView):
 
 
 class MailingListEditView(MailingListBaseView):
-    def get(self, request: HttpRequest, alias_id: int) -> HttpResponse:
+    def get(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_mailing_list_alias(request, alias_id)
-        form = MailingListSettingsForm.from_mailing_list(alias.forward_to)
+        form = MailingListSettingsForm.from_mailing_list(cast(MailingList, alias.forward_to))
         return self.render_form(request, alias, form, "Edit Mailing List")
 
-    def post(self, request: HttpRequest, alias_id: int) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_mailing_list_alias(request, alias_id)
         form = MailingListSettingsForm(request.POST)
         if not form.is_valid():
             return self.render_form(request, alias, form, "Edit Mailing List", status=400)
 
-        mailing_list = alias.forward_to
+        mailing_list = cast(MailingList, alias.forward_to)
         mailing_list.name = form.cleaned_data["name"]
         mailing_list.addresses = form.cleaned_data["addresses"]
         mailing_list.new_mailfrom = form.cleaned_data["new_mailfrom"]
@@ -630,9 +633,9 @@ class MailingListEditView(MailingListBaseView):
 
 
 class MailingListConvertToAliasView(MailingListBaseView):
-    def post(self, request: HttpRequest, alias_id: int) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_mailing_list_alias(request, alias_id)
-        mailing_list = alias.forward_to
+        mailing_list = cast(MailingList, alias.forward_to)
         alias.user = request.user
         alias.forward_to = None
         try:
@@ -652,10 +655,10 @@ class MailingListConvertToAliasView(MailingListBaseView):
 
 
 class MailingListDeleteView(MailingListBaseView):
-    def post(self, request: HttpRequest, alias_id: int) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, alias_id: int) -> HttpResponse:
         alias = self.get_owned_mailing_list_alias(request, alias_id)
         alias_address = f"{alias.mailprefix}@{alias.domain.name}"
-        mailing_list = alias.forward_to
+        mailing_list = cast(MailingList, alias.forward_to)
         alias.delete()
         if mailing_list.emailalias_set.exists():
             pass
@@ -668,7 +671,7 @@ class MailingListDeleteView(MailingListBaseView):
 class ServiceUserCreateView(SelfServiceAccessMixin, DashboardContextMixin, View):
     subuser_allowed = True
 
-    def post(self, request: HttpRequest) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest) -> HttpResponse:
         form = ServiceUserCreateForm(request.user, request.POST)
         if form.is_valid():
             service_user = form.save()
@@ -689,7 +692,7 @@ class ServiceUserCreateView(SelfServiceAccessMixin, DashboardContextMixin, View)
 class ServiceUserDeleteView(SelfServiceAccessMixin, View):
     subuser_allowed = True
 
-    def post(self, request: HttpRequest, service_user_id: int) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, service_user_id: int) -> HttpResponse:
         service_user = get_object_or_404(MNServiceUser, pk=service_user_id, user=request.user)
         username = service_user.username
         service_user.delete()
@@ -700,7 +703,7 @@ class ServiceUserDeleteView(SelfServiceAccessMixin, View):
 class EmailAgentAuthTokenCreateView(SelfServiceAccessMixin, View):
     subuser_allowed = True
 
-    def post(self, request: HttpRequest) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest) -> HttpResponse:
         token, _raw_token = EmailAgentAuthToken.objects.issue_token(request.user)
         messages.success(
             request,
@@ -712,7 +715,7 @@ class EmailAgentAuthTokenCreateView(SelfServiceAccessMixin, View):
 class EmailAgentAuthTokenCleanupView(SelfServiceAccessMixin, View):
     subuser_allowed = True
 
-    def post(self, request: HttpRequest) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest) -> HttpResponse:
         deleted_count, _ = EmailAgentAuthToken.objects.filter(creator=request.user, burned=True).delete()
         if deleted_count:
             messages.success(
@@ -727,7 +730,7 @@ class EmailAgentAuthTokenCleanupView(SelfServiceAccessMixin, View):
 class EmailAgentAuthTokenBurnView(SelfServiceAccessMixin, View):
     subuser_allowed = True
 
-    def post(self, request: HttpRequest, token_id: int) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, token_id: int) -> HttpResponse:
         token = get_object_or_404(EmailAgentAuthToken, pk=token_id, creator=request.user)
         if token.burn():
             messages.success(request, f"Burned email agent auth token {token.token_hint}.")
@@ -737,14 +740,15 @@ class EmailAgentAuthTokenBurnView(SelfServiceAccessMixin, View):
 
 
 class SubUserMixin(SelfServiceAccessMixin):
-    def get_subuser(self, request: HttpRequest, user_id: Any) -> MNUser:
+    def get_subuser(self, request: AuthenticatedHttpRequest, user_id: Any) -> MNUser:
         return get_object_or_404(
             MNUser.objects.select_related("delivery_mailbox__domain", "namespace_alias__domain"),
             pk=user_id,
             namespace_alias__user=request.user,
         )
 
-    def render_password(self, request: HttpRequest, subuser: MNUser, password: str, created: bool) -> HttpResponse:
+    def render_password(self, request: AuthenticatedHttpRequest, subuser: MNUser, password: str,
+                        created: bool) -> HttpResponse:
         response = render(request, "selfservice/subuser_password.html", {
             "subuser": subuser,
             "password": password,
@@ -755,7 +759,7 @@ class SubUserMixin(SelfServiceAccessMixin):
 
 
 class SubUserCreateView(SubUserMixin, DashboardContextMixin, View):
-    def post(self, request: HttpRequest) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest) -> HttpResponse:
         form = SubUserCreateForm(cast(MNUser, request.user), request.POST)
         if form.is_valid():
             try:
@@ -770,15 +774,15 @@ class SubUserCreateView(SubUserMixin, DashboardContextMixin, View):
 class SubUserEditView(SubUserMixin, View):
     template_name = "selfservice/subuser_form.html"
 
-    def render_form(self, request: HttpRequest, subuser: MNUser, form: SubUserEditForm,
+    def render_form(self, request: AuthenticatedHttpRequest, subuser: MNUser, form: SubUserEditForm,
                     status: int = 200) -> HttpResponse:
         return render(request, self.template_name, {"subuser": subuser, "form": form}, status=status)
 
-    def get(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+    def get(self, request: AuthenticatedHttpRequest, user_id: Any) -> HttpResponse:
         subuser = self.get_subuser(request, user_id)
         return self.render_form(request, subuser, SubUserEditForm(cast(MNUser, request.user), instance=subuser))
 
-    def post(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, user_id: Any) -> HttpResponse:
         subuser = self.get_subuser(request, user_id)
         form = SubUserEditForm(cast(MNUser, request.user), request.POST, instance=subuser)
         if not form.is_valid():
@@ -789,7 +793,7 @@ class SubUserEditView(SubUserMixin, View):
 
 
 class SubUserPasswordResetView(SubUserMixin, View):
-    def post(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, user_id: Any) -> HttpResponse:
         subuser = self.get_subuser(request, user_id)
         password = generate_password(24)
         subuser.set_password(password)
@@ -800,7 +804,7 @@ class SubUserPasswordResetView(SubUserMixin, View):
 class SubUserActiveToggleView(SubUserMixin, View):
     is_active = True
 
-    def post(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, user_id: Any) -> HttpResponse:
         subuser = self.get_subuser(request, user_id)
         subuser.is_active = self.is_active
         subuser.save(update_fields=["is_active"])
@@ -812,7 +816,7 @@ class SubUserActiveToggleView(SubUserMixin, View):
 class SubUserDeleteView(SubUserMixin, View):
     template_name = "selfservice/subuser_delete_confirm.html"
 
-    def get(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+    def get(self, request: AuthenticatedHttpRequest, user_id: Any) -> HttpResponse:
         subuser = self.get_subuser(request, user_id)
         return render(request, self.template_name, {
             "subuser": subuser,
@@ -821,7 +825,7 @@ class SubUserDeleteView(SubUserMixin, View):
             "passkey_count": WebAuthnCredential.objects.filter(user=subuser).count(),
         })
 
-    def post(self, request: HttpRequest, user_id: Any) -> HttpResponse:
+    def post(self, request: AuthenticatedHttpRequest, user_id: Any) -> HttpResponse:
         subuser = self.get_subuser(request, user_id)
         identifier = subuser.identifier
         subuser.delete()
