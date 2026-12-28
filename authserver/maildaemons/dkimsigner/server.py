@@ -82,7 +82,7 @@ class DKIMSignerServer(SaneSMTPServer):
 
 
 def run(_args: argparse.Namespace) -> None:
-    network_mapping = []  # type: List[Dict[str, Any]]
+    network_mapping: List[Dict[str, Any]] = []
 
     for nm in _args.network_mapping:
         try:

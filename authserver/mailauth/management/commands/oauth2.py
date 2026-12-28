@@ -13,7 +13,7 @@ from typing import Any
 from mailauth.management.commands._common import _handle_client_registration, _add_publishing_args
 from mailauth.models import Domain, MNApplication
 
-appmodel = oauth2_models.get_application_model()  # type: Type[MNApplication]
+appmodel: Type[MNApplication] = oauth2_models.get_application_model()
 
 
 class Command(BaseCommand):
@@ -117,7 +117,7 @@ class Command(BaseCommand):
                                                                               client.client_id))
 
     def _list(self, **kwargs: Any) -> None:
-        clients = []  # type: List[MNApplication]
+        clients: List[MNApplication] = []
         if kwargs["search_client_id"]:
             clients = list(appmodel.objects.filter(client_id__icontains=kwargs["search_client_id"]))
             if not clients:

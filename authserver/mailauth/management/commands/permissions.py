@@ -251,7 +251,6 @@ class Command(BaseCommand):
                 except models.MNApplicationPermission.DoesNotExist as e:
                     self.stderr.write("No such permission (%s): %s\n" % (perm, str(e)))
                 else:
-                    # apparently, django-stubs doesn't handle ManyToManyFields correctly, yet
                     cl.required_permissions.add(p)
                     added.add(p.permission_name if p.permission_name is not None else p.name)
 
@@ -270,7 +269,6 @@ class Command(BaseCommand):
                     self.stderr.write("No such permission (%s): %s\n" % (perm, str(e)))
                 else:
                     if p in cur_perm:
-                        # apparently, django-stubs doesn't handle ManyToManyFields correctly, yet
                         cl.required_permissions.remove(p)
                         removed.add(p.permission_name if p.permission_name is not None else p.name)
                     else:
@@ -347,7 +345,6 @@ class Command(BaseCommand):
                     self.stderr.write("No such permission: %s" % perm)
                     permissions_missing = True
                 else:
-                    # Apparently, django-stubs does not handle ManyToManyFields yet, so type=ignore
                     user.app_permissions.add(p)
                     added.add(p.permission_name if p.permission_name is not None else p.name)
 
@@ -366,7 +363,6 @@ class Command(BaseCommand):
             for group in groups:
                 g = self._get_group(group, exit=False)
                 if g:
-                    # Apparently, django-stubs does not handle ManyToManyFields yet, so type=ignore
                     user.app_groups.add(g)
                     added.add(g.name)
                 else:
@@ -392,7 +388,6 @@ class Command(BaseCommand):
         if revoke_all:
             revoked = set([p.permission_name if p.permission_name is not None else p.name
                            for p in user.app_permissions.all()])
-            # Apparently, django-stubs does not handle ManyToManyFields yet, so type=ignore
             user.app_permissions.clear()
         else:
             with transaction.atomic():
@@ -404,7 +399,6 @@ class Command(BaseCommand):
                             self.stderr.write("No such permission: %s" % perm)
                             permissions_missing = True
                         else:
-                            # Apparently, django-stubs does not handle ManyToManyFields yet, so type=ignore
                             user.app_permissions.remove(p)
                             revoked.add(p.permission_name if p.permission_name is not None else p.name)
 
@@ -427,7 +421,6 @@ class Command(BaseCommand):
                     self.stderr.write("No such permission: %s" % perm)
                     permissions_missing = True
                 else:
-                    # Apparently, django-stubs does not handle ManyToManyFields yet, so type=ignore
                     group.group_permissions.add(p)
                     added.add(p.permission_name if p.permission_name is not None else p.name)
 
@@ -450,7 +443,6 @@ class Command(BaseCommand):
         if revoke_all:
             revoked = set([p.permission_name if p.permission_name is not None else p.name
                            for p in group.group_permissions.all()])
-            # Apparently, django-stubs does not handle ManyToManyFields yet, so type=ignore
             group.group_permissions.clear()
         else:
             with transaction.atomic():
@@ -462,7 +454,6 @@ class Command(BaseCommand):
                             self.stderr.write("No such permission: %s" % perm)
                             permissions_missing = True
                         else:
-                            # Apparently, django-stubs does not handle ManyToManyFields yet, so type=ignore
                             group.group_permissions.remove(p)
                             revoked.add(p.permission_name if p.permission_name is not None else p.name)
 
@@ -483,7 +474,6 @@ class Command(BaseCommand):
 
         if revoke_all:
             revoked = set([g.name for g in user.app_groups.all()])
-            # Apparently, django-stubs does not handle ManyToManyFields yet, so type=ignore
             user.app_groups.clear()
         else:
             with transaction.atomic():
@@ -491,7 +481,6 @@ class Command(BaseCommand):
                     for group in groups:
                         g = self._get_group(group, exit=False)
                         if g:
-                            # Apparently, django-stubs does not handle ManyToManyFields yet, so type=ignore
                             user.app_groups.remove(g)
                             revoked.add(g.name)
                         else:

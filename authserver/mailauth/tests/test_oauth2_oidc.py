@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import secrets
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from django.test import TestCase
@@ -61,7 +62,7 @@ class OIDCAuthorizationCodeFlowTests(TestCase):
             .decode("ascii")
         )
         self.client.force_login(self.user)
-        response = self.client.get(
+        response: Any = self.client.get(
             reverse("oauth2_provider:authorize"),
             {
                 "response_type": "code",
@@ -74,8 +75,8 @@ class OIDCAuthorizationCodeFlowTests(TestCase):
             secure=True,
         )
         self.assertEqual(302, response.status_code)
-        self.assertTrue(response.headers["Location"].startswith(REDIRECT_URI))
-        query = parse_qs(urlsplit(response.headers["Location"]).query)
+        self.assertTrue(response.url.startswith(REDIRECT_URI))
+        query = parse_qs(urlsplit(response.url).query)
         self.assertIn("code", query)
         return query["code"][0]
 
