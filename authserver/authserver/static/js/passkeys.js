@@ -3,6 +3,9 @@
     "use strict";
 
     const GENERIC_ERROR = "Something went wrong. Please try again.";
+    // the server accepts a challenge for 5 minutes
+    const AUTOFILL_MAX_AGE_MS = 4 * 60 * 1000;
+    const AUTOFILL_CHECK_INTERVAL_MS = 30 * 1000;
 
     // A message that can be shown to the user.
     class PasskeyError extends Error {}
@@ -60,12 +63,13 @@
         }
     };
 
-    const post = async (url, csrfToken, body) => {
+    const post = async (url, csrfToken, body, signal) => {
         const response = await fetch(url, {
             method: "POST",
             credentials: "same-origin",
             headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
             body: JSON.stringify(body),
+            signal,
         });
         if (response.redirected) {
             // the session has ended and this is the login page
@@ -80,33 +84,104 @@
         return data;
     };
 
-    // Runs an action with its button disabled and shows errors in the container's error box.
+    // Runs an action with its button disabled and shows errors in the container's error box. Returns whether it worked.
     const run = async (container, button, action) => {
         const errorBox = container.querySelector("[data-passkey-error]");
         errorBox.classList.add("hidden");
         button.disabled = true;
         try {
             window.location.assign((await action()).redirect);
+            return true;
         } catch (error) {
             button.disabled = false;
             if (error.name === "NotAllowedError" || error.name === "AbortError") {
                 // the user cancelled
-                return;
+                return false;
             }
             errorBox.textContent = error instanceof PasskeyError ? error.message : GENERIC_ERROR;
             errorBox.classList.remove("hidden");
+            return false;
         }
+    };
+
+    // Offers passkeys in the autofill menu of the username field. The browser keeps the request open without showing
+    // anything until the user picks a passkey. Only one passkey request can be open, so stop() it before others.
+    const createAutofill = (getCredential, onCredential) => {
+        let controller = null;
+        let startedAt = 0;
+
+        const stop = () => {
+            if (controller) {
+                controller.abort();
+                controller = null;
+            }
+            startedAt = 0;
+        };
+
+        const start = async () => {
+            stop();
+            controller = new AbortController();
+            startedAt = Date.now();
+            let credential;
+            try {
+                credential = await getCredential({ mediation: "conditional", signal: controller.signal });
+            } catch (error) {
+                // stopped or not possible right now. The user didn't ask for anything yet, so don't show an error.
+                return;
+            }
+            onCredential(credential);
+        };
+
+        // hidden pages wait until the user returns to them
+        const isDue = () => !document.hidden && Date.now() - startedAt >= AUTOFILL_MAX_AGE_MS;
+
+        return { start, stop, isDue };
     };
 
     const setUpLogin = (container) => {
         const { optionsUrl, verifyUrl, next, csrfToken } = container.dataset;
         const button = container.querySelector("[data-passkey-login-button]");
-        button.addEventListener("click", () => run(container, button, async () => {
-            const options = await post(optionsUrl, csrfToken, {});
-            const credential = await navigator.credentials.get({ publicKey: parseRequestOptions(options) });
-            return post(verifyUrl, csrfToken, { credential: credentialToJSON(credential), next });
-        }));
+        const usernameField = document.querySelector("input[autocomplete~=webauthn]");
+        let autofill = null;
+
+        const getCredential = async (request = {}) => {
+            const options = await post(optionsUrl, csrfToken, {}, request.signal);
+            return navigator.credentials.get({ ...request, publicKey: parseRequestOptions(options) });
+        };
+
+        const logIn = async (getLoginCredential) => {
+            const loggedIn = await run(container, button, async () => {
+                const credential = await getLoginCredential();
+                return post(verifyUrl, csrfToken, { credential: credentialToJSON(credential), next });
+            });
+            if (!loggedIn && autofill) {
+                autofill.start();
+            }
+        };
+
+        const setUpAutofill = async () => {
+            if (!usernameField || !(await PublicKeyCredential.isConditionalMediationAvailable?.())) {
+                return;
+            }
+            autofill = createAutofill(getCredential, (credential) => logIn(() => credential));
+            const refresh = () => {
+                // the button is disabled during a login
+                if (!button.disabled && autofill.isDue()) {
+                    autofill.start();
+                }
+            };
+            usernameField.form.addEventListener("submit", autofill.stop);
+            document.addEventListener("visibilitychange", refresh);
+            window.setInterval(refresh, AUTOFILL_CHECK_INTERVAL_MS);
+            refresh();
+        };
+
+        button.addEventListener("click", () => {
+            autofill?.stop();
+            logIn(getCredential);
+        });
         container.classList.remove("hidden");
+        setUpAutofill();
     };
 
     const createCredential = async (options) => {

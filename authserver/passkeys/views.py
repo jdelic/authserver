@@ -16,7 +16,8 @@ from django.views import View
 from django_ratelimit.core import get_usage, is_ratelimited
 from webauthn import base64url_to_bytes, generate_authentication_options, generate_registration_options, \
     verify_registration_response
-from webauthn.helpers import bytes_to_base64url, options_to_json_dict, parse_registration_credential_json
+from webauthn.helpers import bytes_to_base64url, options_to_json_dict, parse_client_data_json, \
+    parse_registration_credential_json
 from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import AttestationConveyancePreference, AuthenticatorSelectionCriteria, \
     AuthenticatorTransport, PublicKeyCredentialDescriptor, ResidentKeyRequirement, UserVerificationRequirement
@@ -32,8 +33,11 @@ from passkeys.rp import PasskeysUnavailable, RelyingParty, get_login_alias, reso
 _log = logging.getLogger(__name__)
 
 REGISTRATION_STATE_KEY = "passkeys_registration_state"
-AUTHENTICATION_STATE_KEY = "passkeys_authentication_state"
+# followed by the challenge
+AUTHENTICATION_STATE_KEY_PREFIX = "passkeys_authentication_state:"
 STATE_MAX_AGE_SECONDS = 300
+# Every open login page has its own challenge. This limits the size of the session.
+MAX_AUTHENTICATION_STATES = 20
 NAME_MAX_LENGTH = cast(int, WebAuthnCredential._meta.get_field("name").max_length)
 
 
@@ -82,7 +86,10 @@ class PasskeyProtocolView(View):
         return body
 
     def store_state(self, request: HttpRequest, key: str, rp: RelyingParty, challenge: bytes, **extra: Any) -> None:
-        request.session[key] = {
+        request.session[key] = self.create_state(rp, challenge, **extra)
+
+    def create_state(self, rp: RelyingParty, challenge: bytes, **extra: Any) -> Dict[str, Any]:
+        return {
             "challenge": bytes_to_base64url(challenge),
             "rp_id": rp.rp_id,
             "created": int(time.time()),
@@ -249,24 +256,58 @@ class PasskeyLoginOptionsView(PasskeyProtocolView):
             user_verification=UserVerificationRequirement.REQUIRED,
             timeout=STATE_MAX_AGE_SECONDS * 1000,
         )
-        self.store_state(request, AUTHENTICATION_STATE_KEY, rp, options.challenge)
+        self.add_state(request, self.create_state(rp, options.challenge))
         return options_to_json_dict(options)
+
+    def add_state(self, request: HttpRequest, state: Dict[str, Any]) -> None:
+        """
+        Login pages request a challenge when they're opened, so keep those of the other tabs.
+        """
+        # makes sure that session_key is None if the session has expired
+        request.session.keys()
+        with transaction.atomic():
+            # saving request.session could bring back a challenge that an overlapping request has just used
+            session = Session.objects.select_for_update().filter(session_key=request.session.session_key).first()
+            if session is None:
+                request.session[AUTHENTICATION_STATE_KEY_PREFIX + state["challenge"]] = state
+                return
+            data = session.get_decoded()
+            # sessions keep the order in which keys were added
+            keys = [key for key in data if key.startswith(AUTHENTICATION_STATE_KEY_PREFIX)]
+            for index, key in enumerate(reversed(keys), start=1):
+                if index >= MAX_AUTHENTICATION_STATES or time.time() - data[key]["created"] > STATE_MAX_AGE_SECONDS:
+                    del data[key]
+            data[AUTHENTICATION_STATE_KEY_PREFIX + state["challenge"]] = state
+            session.session_data = Session.objects.encode(data)
+            session.save(update_fields=["session_data"])
 
 
 class PasskeyLoginVerifyView(PasskeyProtocolView):
     ratelimit_rate = "20/m"
+    login_error = "This passkey could not be used to sign in."
+
+    def get_challenge(self, credential: Any) -> str:
+        """
+        The challenge that the response claims to answer. It only selects the stored one, which is then verified.
+        """
+        try:
+            client_data = parse_client_data_json(base64url_to_bytes(credential["response"]["clientDataJSON"]))
+        except (WebAuthnException, KeyError, TypeError, ValueError, AttributeError) as e:
+            raise PasskeyError(self.login_error, status=401) from e
+        return bytes_to_base64url(client_data.challenge)
 
     def handle(self, request: HttpRequest, rp: RelyingParty, body: Dict[str, Any]) -> Dict[str, Any]:
-        state = self.pop_state(request, AUTHENTICATION_STATE_KEY, rp)
+        credential = body.get("credential") or {}
+        state = self.pop_state(request, AUTHENTICATION_STATE_KEY_PREFIX + self.get_challenge(credential), rp)
         user = authenticate(
             request,
-            passkey_response=body.get("credential") or {},
+            passkey_response=credential,
             passkey_challenge=base64url_to_bytes(state["challenge"]),
             passkey_rp=rp,
         )
         if user is None:
             # the reason is only logged
-            raise PasskeyError("This passkey could not be used to sign in.", status=401)
+            raise PasskeyError(self.login_error, status=401)
 
         login(request, user)
         mark_session_as_user_login(request, user.passkey_login_name)

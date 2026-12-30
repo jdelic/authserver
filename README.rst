@@ -273,6 +273,9 @@ open a domain in the Django admin and set:
 * "Use passkeys for subdomains", if authserver runs on a subdomain, for example
   on ``auth.example.com`` with the domain ``example.com``.
 
+Browsers and password managers that support it offer passkeys in the autofill menu
+of the username field. Others can use the "Sign in with a passkey" button.
+
 Users add their passkeys on the "Passkeys" tab of the dashboard, by default up to
 5 per domain. Admins can change this limit and delete lost passkeys on the user's
 page in the Django admin.

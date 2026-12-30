@@ -908,6 +908,10 @@ Differences in the implementation
 * **Overlapping requests (§6.2, §7):** a challenge is removed from the session row
   under a lock, so only one request can use it. A login is rejected if the
   passkey's counter changed while it was being verified.
+* **Login challenges (§7.3, §8.1):** login pages request a challenge when they're
+  opened, for the autofill menu. So the session keeps one challenge per open page
+  (at most 20) instead of a single one, and ``passkeys.js`` requests a new one
+  before the 5 minutes are over.
 * **Replacing (§3.5, §7.2, §8.2):** there is no "Replace" action. It did the same
   as deleting a passkey and adding a new one, and was hard to explain.
 * **Algorithms (§3.5, §8.2):** they aren't classified as "legacy", "Older",
