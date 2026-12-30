@@ -23,8 +23,9 @@ from mailauth.tests.test_namespaces import NamespaceFixtureMixin
 from passkeys import algorithms
 from passkeys.models import WebAuthnCredential
 from passkeys.rp import LOGIN_ALIAS_SESSION_KEY, PasskeysUnavailable, resolve_rp
-from passkeys.tests.softauthn import COSE_IDS, FLAG_USER_PRESENT, SoftAuthenticator
-from passkeys.views import PasskeyLoginVerifyView
+from passkeys.tests.softauthn import COSE_IDS, FLAG_USER_PRESENT, FLAG_USER_VERIFIED, SoftAuthenticator
+from passkeys.views import AUTHENTICATION_STATE_KEY_PREFIX, MAX_AUTHENTICATION_STATES, PasskeyLoginOptionsView, \
+    PasskeyLoginVerifyView
 
 
 HOST = "auth.example.com"
@@ -349,13 +350,16 @@ class LoginTests(PasskeyTestCase):
         self.assertEqual(200, self.passkey_login(self.authenticator).status_code)
 
     def test_rejects_malformed_responses(self) -> None:
-        good = self.authenticator.authenticate(self.post("passkey-login-options", {}).json())
-        for credential in [None, "x", [1], {}, {**good, "response": {**good["response"], "userHandle": "a"}},
-                           {**good, "rawId": "a"}, {**good, "response": {**good["response"], "signature": "AAAA"}},
-                           {**good, "response": {**good["response"], "authenticatorData": "AAAA"}}]:
+        for credential in [None, "x", [1], {}, {"response": None}, {"response": {"clientDataJSON": 5}},
+                           {"response": {"clientDataJSON": "AAAA"}}]:
             with self.subTest(credential=credential):
                 self.post("passkey-login-options", {})
                 self.assertLoginRejected(self.post("passkey-login-verify", {"credential": credential}))
+        for field, value in [("userHandle", "a"), ("signature", "AAAA"), ("authenticatorData", "AAAA"), ("rawId", "a")]:
+            with self.subTest(field=field):
+                changed = self.authenticator.authenticate(self.post("passkey-login-options", {}).json())
+                (changed if field == "rawId" else changed["response"])[field] = value
+                self.assertLoginRejected(self.post("passkey-login-verify", {"credential": changed}))
         for body in ["[]", "{", "\xff"]:
             response = self.client.post(reverse("passkey-login-verify"), body, content_type="application/json",
                                         secure=True, headers={"host": HOST})
@@ -368,14 +372,66 @@ class LoginTests(PasskeyTestCase):
         self.assertEqual(400, self.post("passkey-login-verify", {"credential": credential}).status_code)
         # a new challenge doesn't accept the old response
         self.post("passkey-login-options", {})
-        self.assertLoginRejected(self.post("passkey-login-verify", {"credential": credential}))
-
-        credential = self.authenticator.authenticate(self.post("passkey-login-options", {}).json())
-        session = self.client.session
-        session["passkeys_authentication_state"] = {**session["passkeys_authentication_state"], "created": 1}
-        session.save()
         self.assertEqual(400, self.post("passkey-login-verify", {"credential": credential}).status_code)
         self.assertNotIn(SESSION_KEY, self.client.session)
+
+        credential = self.authenticator.authenticate(self.post("passkey-login-options", {}).json())
+        self.expire_challenges()
+        self.assertEqual(400, self.post("passkey-login-verify", {"credential": credential}).status_code)
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
+    def get_challenge_keys(self) -> List[str]:
+        return [key for key in self.client.session.keys() if key.startswith(AUTHENTICATION_STATE_KEY_PREFIX)]
+
+    def expire_challenges(self) -> None:
+        session = self.client.session
+        for key in self.get_challenge_keys():
+            session[key] = {**session[key], "created": 1}
+        session.save()
+
+    def test_every_open_login_page_can_be_used(self) -> None:
+        first, second = [self.post("passkey-login-options", {}).json() for _ in range(2)]
+        for options in [first, second]:
+            self.authenticator.flags = FLAG_USER_PRESENT
+            self.assertLoginRejected(
+                self.post("passkey-login-verify", {"credential": self.authenticator.authenticate(options)}))
+        self.assertEqual([], self.get_challenge_keys())
+
+        self.authenticator.flags = FLAG_USER_PRESENT | FLAG_USER_VERIFIED
+        first, second = [self.post("passkey-login-options", {}).json() for _ in range(2)]
+        response = self.post("passkey-login-verify", {"credential": self.authenticator.authenticate(first)})
+        self.assertEqual(200, response.status_code)
+
+    def test_limits_stored_challenges(self) -> None:
+        self.post("passkey-login-options", {})
+        self.expire_challenges()
+        oldest = self.post("passkey-login-options", {}).json()
+        self.assertEqual([AUTHENTICATION_STATE_KEY_PREFIX + oldest["challenge"]], self.get_challenge_keys())
+
+        for _ in range(MAX_AUTHENTICATION_STATES):
+            newest = self.post("passkey-login-options", {}).json()
+        keys = self.get_challenge_keys()
+        self.assertEqual(MAX_AUTHENTICATION_STATES, len(keys))
+        self.assertNotIn(AUTHENTICATION_STATE_KEY_PREFIX + oldest["challenge"], keys)
+        self.assertEqual(AUTHENTICATION_STATE_KEY_PREFIX + newest["challenge"], keys[-1])
+
+    def test_new_challenge_does_not_restore_a_used_one(self) -> None:
+        credential = self.authenticator.authenticate(self.post("passkey-login-options", {}).json())
+        credential["response"]["signature"] = "AAAA"
+        other = Client()
+        other.cookies = cast(SimpleCookie, self.client.cookies.copy())
+        add_state = PasskeyLoginOptionsView.add_state
+
+        def use_challenge_first(view: Any, request: Any, *args: Any) -> None:
+            self.assertEqual(1, len([key for key in request.session.keys() if "authentication_state" in key]))
+            response = other.post(reverse("passkey-login-verify"), json.dumps({"credential": credential}),
+                                  content_type="application/json", secure=True, headers={"host": HOST})
+            self.assertEqual(401, response.status_code)
+            add_state(view, request, *args)
+
+        with patch.object(PasskeyLoginOptionsView, "add_state", use_challenge_first):
+            options = self.post("passkey-login-options", {}).json()
+        self.assertEqual([AUTHENTICATION_STATE_KEY_PREFIX + options["challenge"]], self.get_challenge_keys())
 
     def test_overlapping_requests_cannot_share_a_challenge(self) -> None:
         credential = self.authenticator.authenticate(self.post("passkey-login-options", {}).json())
@@ -385,7 +441,7 @@ class LoginTests(PasskeyTestCase):
         responses: List[Any] = []
 
         def log_in_elsewhere_first(view: Any, request: Any, *args: Any) -> Any:
-            self.assertIn("passkeys_authentication_state", request.session)
+            self.assertTrue(any(key.startswith(AUTHENTICATION_STATE_KEY_PREFIX) for key in request.session.keys()))
             if not responses:
                 responses.append(None)
                 responses[0] = other.post(reverse("passkey-login-verify"), json.dumps({"credential": credential}),

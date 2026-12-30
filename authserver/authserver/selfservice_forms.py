@@ -82,7 +82,8 @@ class SelfServiceAuthenticationForm(ServiceUserAwareAuthenticationMixin, Authent
         widget=forms.TextInput(
             attrs={
                 "autofocus": True,
-                "autocomplete": "username",
+                # "webauthn" lets browsers offer passkeys in the autofill menu, see passkeys.js
+                "autocomplete": "username webauthn",
                 "placeholder": "alice@example.com or admin-id",
             }
         ),
