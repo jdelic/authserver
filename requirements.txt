@@ -46,5 +46,5 @@ six==1.17.0
 # typing extensions (must be installed at runtime because of Django stubs)
 django-stubs==6.1.2
 django-stubs-ext==6.1.2
-types-oauthlib==4.0.0.20261102
+types-oauthlib==4.0.1.20261226
 types-requests==2.33.0.20261030
